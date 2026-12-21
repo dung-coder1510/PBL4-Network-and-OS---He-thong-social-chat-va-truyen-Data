@@ -71,6 +71,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON OBJECT::dbo.Messages TO [pbl4_backend];
 GRANT SELECT, INSERT, UPDATE, DELETE ON OBJECT::dbo.FileTransfers TO [pbl4_backend];
 GRANT SELECT, INSERT, UPDATE, DELETE ON OBJECT::dbo.Calls TO [pbl4_backend];
 GRANT SELECT, INSERT ON OBJECT::dbo.AdminAuditLogs TO [pbl4_backend];
+IF OBJECT_ID(N'dbo.SystemSettings', N'U') IS NOT NULL
+    GRANT SELECT, INSERT, UPDATE ON OBJECT::dbo.SystemSettings TO [pbl4_backend];
 PRINT 'SQL application login is configured. Existing business data was not modified.';
 GO
 SQL

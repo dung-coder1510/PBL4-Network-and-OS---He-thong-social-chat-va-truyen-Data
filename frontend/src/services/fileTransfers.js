@@ -39,19 +39,20 @@ export function createFileTransfers({ connection: initialConnection, token, user
   const switching = new Set()
   // Báo cáo giám sát không chặn truyền file. Giới hạn cả tần suất và request đang chờ;
   // không gửi exception thô, SDP hoặc nội dung file. Backend xác thực endpoint độc lập.
-  function observe(id, stage, bytes = null, reason = null) {
+  function observe(id, stage, bytes = null, reason = null, route = null) {
     const previous = observations.get(id)
     const now = performance.now()
     if (disposed || connection?.state !== 'Connected') return
-    if (previous?.busy) { previous.next = { stage, bytes, reason }; return }
-    if (previous?.stage === stage && now - previous.at < 5000) return
-    const state = { at: now, busy: true, stage }
+    if (previous?.busy) { previous.next = { stage, bytes, reason, route }; return }
+    if (previous?.stage === stage && (!route || previous?.route === route) && now - previous.at < 5000) return
+    const state = { at: now, busy: true, stage, route }
     observations.set(id, state)
-    void connection.invoke('ReportFileObservation', { transferId: id, stage, bytes, reason })
+    const payload = route ? { transferId: id, stage, bytes, reason, route } : { transferId: id, stage, bytes, reason }
+    void connection.invoke('ReportFileObservation', payload)
       .catch(() => {}).finally(() => {
         state.busy = false
         if (observations.get(id) === state && state.next)
-          observe(id, state.next.stage, state.next.bytes, state.next.reason)
+          observe(id, state.next.stage, state.next.bytes, state.next.reason, state.next.route)
       })
   }
   const changes = new EventTarget()
@@ -60,7 +61,7 @@ export function createFileTransfers({ connection: initialConnection, token, user
   let configuration
   let disposed = false
   let nextCursor = null
-  let loadingPage = false
+  let loadingPage = null
   let relayAvailable = false
   let pollingRelay = false
   let currentToken = token
@@ -744,6 +745,13 @@ export function createFileTransfers({ connection: initialConnection, token, user
         }
         const latencies = connections.map(item => item.roundTripMs).filter(value => value !== null)
         peer.roundTripMs = latencies.length ? Math.max(...latencies) : null
+        const route = connections.some(item => item.route === 'turn') ? 'turn'
+          : connections.some(item => item.route === 'direct') ? 'direct' : null
+        if (route && peer.reportedRoute !== route) {
+          peer.reportedRoute = route
+          observe(transfer.id, current.status === 'transferring' ? 'transferring' : 'channel-open',
+            current.transferredBytes || 0, null, route)
+        }
         const rate = peer.rate?.sample(current.transferredBytes || 0)
         transfers.set(transfer.id, { ...current, ...(rate ? { bytesPerSecond: rate.bytesPerSecond } : {}), rtcDiagnostics: { connections,
           ...(sending ? peer.sender?.diagnostics() : peer.streamReceiver?.diagnostics()) } })
@@ -784,7 +792,7 @@ export function createFileTransfers({ connection: initialConnection, token, user
     return start
   }
 
-  function changed(transfer) {
+  function changed(transfer, publish = true) {
     if (disposed) return
     const previous = transfers.get(transfer.id)
     if (previous && versionNumber(previous.version) > versionNumber(transfer.version)) return
@@ -827,7 +835,7 @@ export function createFileTransfers({ connection: initialConnection, token, user
       starting.delete(transfer.id)
       pending.delete(transfer.clientTransferId)
     }
-    emit()
+    if (publish) emit()
   }
 
   async function signalReceived(signal) {
@@ -872,16 +880,23 @@ export function createFileTransfers({ connection: initialConnection, token, user
   }
 
   async function load(older = false) {
-    if (loadingPage || disposed) return
-    loadingPage = true
-    try {
-      const page = await request('/files' + (older && nextCursor
-        ? '?' + new URLSearchParams({ beforeId: nextCursor }) : ''), { token: currentToken, signal: abort.signal })
-      if (disposed) return
-      for (const item of page.items) changed(item)
-      nextCursor = page.nextCursor
-      emit()
-    } finally { loadingPage = false }
+    if (disposed || (older && !nextCursor)) return
+    // Khi đang làm mới sau khi kết nối lại, giữ yêu cầu tìm ở trang cũ hơn.
+    if (loadingPage) {
+      if (loadingPage.older === older) return loadingPage.promise
+      await loadingPage.promise.catch(() => {})
+      return load(older)
+    }
+    const query = older ? '?' + new URLSearchParams({ beforeId: nextCursor }) : ''
+    const promise = request('/files' + query, { token: currentToken, signal: abort.signal })
+      .then(page => {
+        if (disposed) return
+        for (const item of page.items) changed(item, false)
+        nextCursor = page.nextCursor
+        emit()
+      }).finally(() => { loadingPage = null })
+    loadingPage = { older, promise }
+    return promise
   }
 
   function forgetDownload(id) {
@@ -904,7 +919,7 @@ export function createFileTransfers({ connection: initialConnection, token, user
       const page = await request('/conversations/' + encodeURIComponent(conversationId) + '/files' + query,
         { token: currentToken, signal: abort.signal })
       if (disposed) return
-      for (const item of page.items) changed(item)
+      for (const item of page.items) changed(item, false)
       conversationPages.set(conversationId, { nextCursor: page.nextCursor, loading: false, error: '' })
     } catch (error) {
       if (!disposed) conversationPages.set(conversationId,
@@ -920,6 +935,8 @@ export function createFileTransfers({ connection: initialConnection, token, user
     starting.clear()
     for (const [id, transfer] of transfers) {
       if (transfer.transport === 'https') continue
+      // Lời mời chưa được chấp nhận chưa có đường truyền nào ở phía nhận.
+      if (transfer.status === 'offered' && transfer.receiverId === userId) continue
       pending.delete(transfer.clientTransferId)
       if (isFileActive(transfer) && !transfer.savedLocally) transfers.set(id, { ...transfer,
         localFailure: true, error: 'Kết nối đã ngắt. Phiên này cần gửi lại.' })

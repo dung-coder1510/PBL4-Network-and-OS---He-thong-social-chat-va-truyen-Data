@@ -53,6 +53,15 @@ public sealed class SessionRegistry : IDisposable
     public string Create(int userId, DateTimeOffset expiresAt) =>
         Create(userId, 0, expiresAt, expiresAt).SessionId;
 
+    public int ActiveCount
+    {
+        get
+        {
+            var now = DateTimeOffset.UtcNow;
+            lock (gate) return bySessionId.Values.Count(entry => entry.RefreshExpiresAt > now);
+        }
+    }
+
     public bool IsValid(string id, int userId)
     {
         var now = DateTimeOffset.UtcNow;

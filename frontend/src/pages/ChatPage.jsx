@@ -5,10 +5,11 @@ import NewConversationDialog from '../components/chat/NewConversationDialog.jsx'
 import { conversationsApi } from '../services/conversationsApi.js'
 import AddContactDialog from '../components/contacts/AddContactDialog.jsx'
 import {
-  listenForMessageStatuses, listenForPresence, listenForTyping,
+  listenForMessageStatuses, listenForPresence,
   setTyping as sendTypingState,
 } from '../services/chatConnection.js'
 import { useChatRealtime } from '../realtime/chatRealtimeContext.js'
+import { createChatDrafts } from '../realtime/chatDrafts.js'
 import { useFileTransfers } from '../realtime/fileTransferContext.js'
 import { useNotifications } from '../realtime/notificationContext.js'
 import {
@@ -29,13 +30,15 @@ const mergeMessages = mergeChatMessages
 export default function ChatPage({ token, user, initialConversationId,
   onInitialConversationHandled, onSessionExpired, sendWithEnter = true }) {
   const { connection, connectionState, connectionError, reconnect, subscribeSync,
-    subscribeMessages, ensureTextSession, sendTextMessage, textStates } = useChatRealtime()
+    subscribeMessages, subscribeTyping, ensureTextSession, sendTextMessage, textStates, drafts } = useChatRealtime()
+  const [draftStore] = useState(() => drafts ?? createChatDrafts())
   const files = useFileTransfers()
   const { setActiveChat, syncConversations } = useNotifications()
   const { loadConversation: loadConversationFiles } = files
   const [items, setItems] = useState([])
   const itemsRef = useRef([])
   const [query, setQuery] = useState('')
+  const [unreadOnly, setUnreadOnly] = useState(false)
   const queryRef = useRef('')
   const [cursor, setCursor] = useState(null)
   const [nextCursor, setNextCursor] = useState(null)
@@ -67,10 +70,17 @@ export default function ChatPage({ token, user, initialConversationId,
   const [contactToAdd, setContactToAdd] = useState(null)
   const [showList, setShowList] = useState(true)
   const showListRef = useRef(true)
+  const atBottom = useRef(true)
+
+  function followMessages(value) {
+    if (atBottom.current === value) return
+    atBottom.current = value
+    setVisibilityRevision(current => current + 1)
+  }
 
   // Kiem tra thread co thuc su hien theo breakpoint 900px; document visible chua du tren mobile.
   function threadVisible() {
-    return !window.matchMedia('(max-width: 900px)').matches || !showListRef.current
+    return atBottom.current && (!window.matchMedia('(max-width: 900px)').matches || !showListRef.current)
   }
 
   // Cap nhat state va ref danh sach cung luc, de listener bat dong bo doc du lieu moi nhat.
@@ -101,7 +111,7 @@ export default function ChatPage({ token, user, initialConversationId,
     const timer = setTimeout(async () => {
       try {
         const page = await conversationsApi.list(token, {
-          search: query.trim(), cursor,
+          search: query.trim().replace(/^@/, ''), cursor,
         }, controller.signal)
         if (!controller.signal.aborted) {
           changeItems(current => cursor
@@ -120,6 +130,16 @@ export default function ChatPage({ token, user, initialConversationId,
     }, cursor ? 0 : 250)
     return () => { clearTimeout(timer); controller.abort() }
   }, [token, query, cursor, revision, onSessionExpired])
+
+  // Include unread conversations beyond the first page, without changing the active thread.
+  useEffect(() => {
+    if (!unreadOnly || loading || error || !nextCursor || cursor === nextCursor) return
+    const timer = setTimeout(() => {
+      setLoading(true)
+      setCursor(nextCursor)
+    }, 250)
+    return () => clearTimeout(timer)
+  }, [unreadOnly, loading, error, cursor, nextCursor])
 
   // Tai thong tin conversation dang chon; huy request cu khi nguoi dung doi nguoi nhan.
   useEffect(() => {
@@ -260,7 +280,7 @@ export default function ChatPage({ token, user, initialConversationId,
     })
 
     // Chi hien typing cua peer dang chon; tu tat sau 4 giay neu khong nhan tin hieu stop.
-    const removeTypingListener = listenForTyping(connection, status => {
+    const removeTypingListener = subscribeTyping(status => {
       if (status.userId === user.id || status.conversationId !== selectedIdRef.current) return
       clearTimeout(peerTypingTimerRef.current)
       setPeerTyping(status.isTyping)
@@ -279,7 +299,7 @@ export default function ChatPage({ token, user, initialConversationId,
       connection.off('FileChanged', fileChanged)
       if (connectionRef.current === connection) connectionRef.current = null
     }
-  }, [connection, subscribeMessages, token, onSessionExpired, user.id])
+  }, [connection, subscribeMessages, subscribeTyping, token, onSessionExpired, user.id])
 
   // Thu mo P2P khi chon conversation, ket noi lai hoac trang thai peer thay doi.
   useEffect(() => {
@@ -327,7 +347,7 @@ export default function ChatPage({ token, user, initialConversationId,
   // Dong bo thread dang mo va danh sach unread voi NotificationProvider.
   useEffect(() => {
     const isNarrow = window.matchMedia('(max-width: 900px)').matches
-    setActiveChat({ conversationId: selectedId, threadVisible: !isNarrow || !showList })
+    setActiveChat({ conversationId: selectedId, threadVisible: atBottom.current && (!isNarrow || !showList) })
     return () => setActiveChat({ conversationId: null, threadVisible: false })
   }, [selectedId, showList, visibilityRevision, setActiveChat])
 
@@ -411,6 +431,7 @@ export default function ChatPage({ token, user, initialConversationId,
     // Retry sau lỗi và đồng bộ sau reconnect vẫn có đường riêng để tăng revision.
     stopTyping()
     selectedIdRef.current = id
+    atBottom.current = true
     pendingReads.current.clear()
     setSelectedId(id)
     setPeerTyping(false)
@@ -519,10 +540,12 @@ export default function ChatPage({ token, user, initialConversationId,
   return (
     <div className={`chat-layout live-chat${showList ? ' show-conv' : ''}`}>
       <ConversationList items={items} query={query} onQueryChange={search} loading={loading}
+        unreadOnly={unreadOnly} onUnreadOnly={setUnreadOnly}
         error={error} currentUserId={user.id} selectedId={selectedId} onSelect={select}
         onCreate={() => setShowCreate(true)} onRefresh={refresh} hasMore={Boolean(nextCursor)}
         onLoadMore={loadMore} />
       <ConversationThread key={conversation?.id || selectedId || 'empty'}
+        drafts={draftStore} conversationId={selectedId} onFollowChange={followMessages}
         conversation={conversation} loading={detailLoading} error={detailError}
         messages={messages} currentUserId={user.id} historyLoading={historyLoading}
         transfers={files.items.filter(item => item.conversationId === selectedId)}
@@ -536,6 +559,7 @@ export default function ChatPage({ token, user, initialConversationId,
         }}
         onRetry={retryDetail} onRetryHistory={retryHistory} onLoadOlder={loadOlderMessages}
         onSend={submitMessage} sendWithEnter={sendWithEnter} relayAvailable={files.relayAvailable}
+        developerMode={files.developerMode}
         onSendFile={(file, transport) => files.offer(conversation.id, file, transport)} onRetryMessage={message =>
           submitMessage(message.content, message.clientMessageId)}
         onReconnect={reconnect} onCreate={() => setShowCreate(true)}

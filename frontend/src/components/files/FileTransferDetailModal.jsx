@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 import Avatar from '../Avatar.jsx'
 import Icon from '../Icon.jsx'
 import FileRtcDiagnostics from './FileRtcDiagnostics.jsx'
@@ -55,19 +55,20 @@ export default function FileTransferDetailModal({
   connectionState,
   developerMode,
   busy,
+  actionError,
   onAction,
   onForgetDownload,
   onOpenConversation,
   onClose,
 }) {
-  useEffect(() => {
-    if (!transfer) return
-    function onKeyDown(event) {
-      if (event.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [transfer, onClose])
+  const modal = useRef(null)
+  const transferId = transfer?.id
+  useLayoutEffect(() => {
+    const dialog = modal.current
+    if (!dialog) return
+    dialog.showModal()
+    return () => dialog.close()
+  }, [transferId])
 
   if (!transfer) return null
 
@@ -100,14 +101,13 @@ export default function FileTransferDetailModal({
     : null
 
   return (
-    <div className="file-detail-backdrop" onClick={onClose}>
-      <div
-        className="file-detail-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="file-detail-title"
-        onClick={event => event.stopPropagation()}
-      >
+    <dialog ref={modal} className="file-detail-modal" aria-labelledby="file-detail-title"
+      onCancel={onClose} onClick={event => {
+        if (event.target !== event.currentTarget) return
+        const rect = event.currentTarget.getBoundingClientRect()
+        if (event.clientX < rect.left || event.clientX > rect.right ||
+          event.clientY < rect.top || event.clientY > rect.bottom) onClose()
+      }}>
         <div className="file-detail-header">
           <div className="file-detail-title-group">
             <span className={`file-type-badge type-${type.toLowerCase()}`} aria-hidden="true">{type}</span>
@@ -253,6 +253,7 @@ export default function FileTransferDetailModal({
           </div>
         )}
 
+        {actionError && <div className="files-alert" role="alert">{actionError}</div>}
         <footer className="file-detail-footer">
           <div className="file-detail-actions">
             {canRespond && <>
@@ -300,7 +301,6 @@ export default function FileTransferDetailModal({
           </div>
           <button className="btn btn--ghost" type="button" onClick={onClose}>Đóng</button>
         </footer>
-      </div>
-    </div>
+    </dialog>
   )
 }

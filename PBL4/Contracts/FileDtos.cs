@@ -1,6 +1,6 @@
 namespace PBL4.Contracts;
 
-public sealed record FileObservationDto(string TransferId, string Stage, long? Bytes, string? Reason);
+public sealed record FileObservationDto(string TransferId, string Stage, long? Bytes, string? Reason, string? Route = null);
 
 public sealed record OfferFileDto(string ConversationId, Guid ClientTransferId,
     string FileName, long FileSizeBytes, string? Sha256Hex,

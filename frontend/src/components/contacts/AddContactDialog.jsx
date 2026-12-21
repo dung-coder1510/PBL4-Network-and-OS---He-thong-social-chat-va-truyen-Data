@@ -25,7 +25,7 @@ export default function AddContactDialog({ token, existingIds, person, onClose, 
   useEffect(() => {
     if (person) return undefined
     const controller = new AbortController()
-    const term = query.trim()
+    const term = query.trim().replace(/^@/, '')
     if (term.length < 2) return () => controller.abort()
     const timer = setTimeout(() => {
       contactsApi.searchUsers(token, term, controller.signal).then(users => {
@@ -74,15 +74,15 @@ export default function AddContactDialog({ token, existingIds, person, onClose, 
         <p>Tìm người dùng rồi đặt tên gợi nhớ nếu cần.</p>
         <label className="field-wrap"><Icon name="search" />
           <input value={query} onChange={event => {
-            setQuery(event.target.value); setSelected(null); setError('')
-            setLoading(event.target.value.trim().length >= 2)
+            setQuery(event.target.value); setSelected(null); setError(''); setResults([])
+            setLoading(event.target.value.trim().replace(/^@/, '').length >= 2)
           }} maxLength={100} disabled={busy} autoFocus
             placeholder="Nhập ít nhất 2 ký tự…" aria-label="Tìm người để thêm" />
         </label>
         <div className="conversation-search-results" aria-busy={loading}>
           {loading && <p role="status">Đang tìm người dùng…</p>}
-          {!loading && query.trim().length < 2 && <p>Nhập tên người bạn muốn thêm.</p>}
-          {!loading && query.trim().length >= 2 && !results.length &&
+          {!loading && query.trim().replace(/^@/, '').length < 2 && <p>Nhập tên người bạn muốn thêm.</p>}
+          {!loading && query.trim().replace(/^@/, '').length >= 2 && !results.length &&
             <p>Không tìm thấy người dùng chưa có trong danh bạ.</p>}
           {results.map(person => (
             <button className={`conversation-person${selected?.id === person.id ? ' selected' : ''}`}

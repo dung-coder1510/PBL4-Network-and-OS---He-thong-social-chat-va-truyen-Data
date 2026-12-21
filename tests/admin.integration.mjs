@@ -71,6 +71,27 @@ try {
   assert.equal((await api(`/admin/users?search=${target.username}`, adminToken)).data.items[0].id, target.id)
   passed('Account search, bounded pagination, statistics and safe DTOs work')
 
+  // More than one page of identical errors plus two records outside the drill-down.
+  sql(`INSERT dbo.DirectConversations(UserAID, UserBID) VALUES (${admin.id}, ${other.id});
+    DECLARE @conversation bigint=SCOPE_IDENTITY();
+    INSERT dbo.FileTransfers(ClientTransferId,ConversationId,SenderId,FileName,FileSizeBytes,
+      Status,FailureCode,CreatedAt,FinishedAt)
+    SELECT NEWID(), @conversation, ${admin.id}, N'filter.bin', 100, 'failed',
+      CASE WHEN n=53 THEN 'HASH_MISMATCH' ELSE 'TRANSFER_TIMEOUT' END,
+      DATEADD(day, CASE WHEN n=52 THEN -10 ELSE -2 END, SYSUTCDATETIME()), SYSUTCDATETIME()
+    FROM (SELECT TOP (53) ROW_NUMBER() OVER (ORDER BY object_id) AS n FROM sys.all_objects) sample`)
+  const failuresPath = '/admin/monitoring?window=7d&fileStatus=failed&fileFailureCode=TRANSFER_TIMEOUT'
+  const failures = await api(failuresPath, adminToken)
+  assert.equal(failures.status, 200)
+  assert.equal(failures.data.summary.topErrors.find(item => item.code === 'TRANSFER_TIMEOUT').count, 51)
+  assert.equal(failures.data.files.length, 50)
+  const last = await api(failuresPath + '&beforeFileId=' + failures.data.nextFileId, adminToken)
+  assert.equal(last.data.files.length, 1)
+  assert.ok([...failures.data.files, ...last.data.files].every(file => file.failureCode === 'TRANSFER_TIMEOUT'))
+  assert.equal((await api(failuresPath.replace('7d', '24h'), adminToken)).data.files.length, 0)
+  assert.equal((await api('/admin/monitoring?fileFailureCode=TRANSFER_TIMEOUT', adminToken)).status, 400)
+  passed('Transfer errors use the selected window and error code before pagination')
+
   const userHub = await hub(userToken)
   const peerHub = await hub(peerToken)
   assert.equal((await api(`/admin/users/${target.id}/connections`)).status, 401)
@@ -184,9 +205,24 @@ try {
     api(`/admin/users/${target.id}/disable`, adminToken, { requestId: randomUUID(), expectedVersion: beforeRace.version, reason: 'Concurrent login revocation' }),
     api('/sessions', null, { username: target.username, password }),
   ])
-  assert.equal(banRace.status, 200)
   assert.ok([201, 403].includes(loginRace.status))
+  if (banRace.status === 409) {
+    // A successful login writes LastLoginAt and advances RowVersion. As in the UI,
+    // only a fresh, explicitly reconfirmed decision may use the updated row.
+    assert.equal(loginRace.status, 201)
+    assert.equal(banRace.data.code, 'VERSION_CONFLICT')
+    const latest = (await api(`/admin/users/${target.id}`, adminToken)).data.user
+    assert.notEqual(latest.version, beforeRace.version)
+    assert.equal(latest.isDisabled, false)
+    const confirmed = await api(`/admin/users/${target.id}/disable`, adminToken,
+      { requestId: randomUUID(), expectedVersion: latest.version, reason: 'Reconfirmed after concurrent login' })
+    assert.equal(confirmed.status, 200)
+  } else {
+    assert.equal(banRace.status, 200)
+  }
   const afterRace = (await api(`/admin/users/${target.id}`, adminToken)).data.user
+  assert.equal(afterRace.isDisabled, true)
+  if (loginRace.status === 201) assert.equal((await api('/users/me', loginRace.data.accessToken)).status, 401)
   assert.equal((await api(`/admin/users/${target.id}/enable`, adminToken,
     { requestId: randomUUID(), expectedVersion: afterRace.version, reason: 'Finish concurrent login check' })).status, 200)
   if (loginRace.status === 201) assert.equal((await api('/users/me', loginRace.data.accessToken)).status, 401)

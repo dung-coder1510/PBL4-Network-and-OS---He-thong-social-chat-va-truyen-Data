@@ -3,6 +3,7 @@ import { useChatRealtime } from './chatRealtimeContext.js'
 import { FileTransferContext } from './fileTransferContext.js'
 import { useNotifications } from './notificationContext.js'
 import { createFileTransfers } from '../services/fileTransfers.js'
+import { visibleTransfer } from '../utils/fileHistory.js'
 import LargeFileWarningDialog from '../components/files/LargeFileWarningDialog.jsx'
 import '../styles/files.css'
 
@@ -29,6 +30,7 @@ export function FileTransferProvider({ token, user, developerMode, preferredChan
   }), [])
   // Giu callback on dinh de progress file khong kich hoat lai effect tai lich su trong ChatPage.
   const loadConversation = useCallback((...args) => manager.current?.loadConversation(...args) || Promise.resolve(), [])
+  const loadMore = useCallback(() => manager.current?.load(true) ?? Promise.resolve(), [])
 
   useEffect(() => {
     tokenRef.current = token
@@ -42,7 +44,8 @@ export function FileTransferProvider({ token, user, developerMode, preferredChan
 
   useEffect(() => {
     const current = createFileTransfers({
-      token: tokenRef.current, userId: user.id, onChange: setSnapshot, onNotice: notifyFile, confirmLargeFile, onRelayActivity,
+      token: tokenRef.current, userId: user.id, onNotice: notifyFile, confirmLargeFile, onRelayActivity,
+      onChange: next => setSnapshot({ ...next, items: next.items.map(visibleTransfer) }),
       allowTurnForFiles: allowTurnRef.current,
     })
     manager.current = current
@@ -75,7 +78,7 @@ export function FileTransferProvider({ token, user, developerMode, preferredChan
         manager.current.offer(conversationId, file, preferredChannelCount, parallelFileConnections, transport,
           relayConnectionCount, webrtcConnectionCount),
       action: (...args) => manager.current.action(...args),
-      loadMore: () => manager.current.load(true),
+      loadMore,
       forgetDownload: id => manager.current.forgetDownload(id),
     }}>
       {children}

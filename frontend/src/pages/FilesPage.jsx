@@ -4,12 +4,12 @@ import Icon from '../components/Icon.jsx'
 import FileTransferDetailModal from '../components/files/FileTransferDetailModal.jsx'
 import { conversationsApi } from '../services/conversationsApi.js'
 import { isFileActive } from '../services/fileTransfers.js'
-import { canSaveFile } from '../services/fileStorage.js'
+import MobileMenuButton from '../components/layout/MobileMenuButton.jsx'
 import { localFileStatus } from '../services/fileTransferState.js'
-import { LEGACY_MAX_FILE_BYTES } from '../services/fileProtocol.js'
 import { fileTypeLabel, formatFileSize as size, formatTimeDivider } from '../utils/chatTimeline.js'
 import { formatUserError } from '../utils/errorMessage.js'
-import { FILE_CATEGORY_OPTIONS, fileCategory, transferStatusLabel } from '../utils/fileDetails.js'
+import { FILE_STATES, fileHistory } from '../utils/fileHistory.js'
+import { FILE_CATEGORY_OPTIONS, transferStatusLabel } from '../utils/fileDetails.js'
 import { useFileTransfers } from '../realtime/fileTransferContext.js'
 import { useChatRealtime } from '../realtime/chatRealtimeContext.js'
 
@@ -40,7 +40,9 @@ export default function FilesPage({ token, user, onSessionExpired, onOpenConvers
   useEffect(() => subscribeSync(() => setRevision(value => value + 1)), [subscribeSync])
   const [error, setError] = useState('')
   const [selectionKey, setSelectionKey] = useState(0)
-  const [directionFilter, setDirectionFilter] = useState('all')
+  const [filter, setFilter] = useState('all')
+  const [historyError, setHistoryError] = useState('')
+  const [loadingPeers, setLoadingPeers] = useState(true)
   const [categoryFilter, setCategoryFilter] = useState('all')
   const [query, setQuery] = useState('')
   const [detailTransferId, setDetailTransferId] = useState(null)
@@ -61,7 +63,7 @@ export default function FilesPage({ token, user, onSessionExpired, onOpenConvers
       if (failure.name === 'AbortError') return
       if (failure.status === 401 || failure.status === 403) onSessionExpired()
       else setError(formatUserError(failure, 'Chưa tải được danh sách cuộc trò chuyện.'))
-    })
+    }).finally(() => { if (!controller.signal.aborted) setLoadingPeers(false) })
     return () => controller.abort()
   }, [token, onSessionExpired, revision])
 
@@ -79,49 +81,39 @@ export default function FilesPage({ token, user, onSessionExpired, onOpenConvers
   }
 
   function clearFilters() {
-    setDirectionFilter('all')
+    setFilter('all')
+    setHistoryError('')
     setCategoryFilter('all')
     setQuery('')
   }
 
   const conversationsById = useMemo(() => new Map(conversations.map(item => [item.id, item])), [conversations])
 
-  const counts = useMemo(() => {
-    let activeCount = 0
-    let sentCount = 0
-    let receivedCount = 0
-    for (const transfer of files.items) {
-      if (isFileActive(transfer)) activeCount++
-      if (transfer.senderId === user.id) sentCount++
-      else receivedCount++
-    }
-    return { total: files.items.length, activeCount, sentCount, receivedCount }
-  }, [files.items, user.id])
+  const { counts, rows: filteredItems } = useMemo(() => fileHistory(files.items, user.id, conversationsById,
+    { filter, category: categoryFilter, query }), [files.items, user.id, conversationsById, filter, categoryFilter, query])
 
-  const filteredItems = useMemo(() => {
-    const keyword = query.trim().toLowerCase()
-    return files.items.filter(transfer => {
-      const sending = transfer.senderId === user.id
-      if (directionFilter === 'active' && !isFileActive(transfer)) return false
-      if (directionFilter === 'sent' && !sending) return false
-      if (directionFilter === 'received' && sending) return false
-      if (categoryFilter !== 'all' && fileCategory(transfer.fileName) !== categoryFilter) return false
-      if (!keyword) return true
-      const conversation = conversationsById.get(transfer.conversationId)
-      const peerName = conversation?.peer.displayName || `#${sending ? transfer.receiverId : transfer.senderId}`
-      const peerUsername = conversation?.peer.username || ''
-      return transfer.fileName.toLowerCase().includes(keyword) ||
-        peerName.toLowerCase().includes(keyword) ||
-        peerUsername.toLowerCase().includes(keyword)
-    })
-  }, [files.items, user.id, directionFilter, categoryFilter, query, conversationsById])
+  // Older pages contain metadata only. Follow the cursor while filters are active;
+  // clearing filters or leaving the page stops the scan after the current request.
+  const hasFilters = filter !== 'all' || categoryFilter !== 'all' || query.trim() !== ''
+  const { nextCursor, loadMore } = files
+  const scanning = Boolean(hasFilters && nextCursor && loadMore && !historyError)
+  useEffect(() => {
+    if (!scanning) return
+    const timer = setTimeout(() => {
+      loadMore().catch(failure => {
+        if (failure.status === 401) onSessionExpired()
+        else setHistoryError(formatUserError(failure, 'Chưa tải được lịch sử tệp.'))
+      })
+    }, 250)
+    return () => clearTimeout(timer)
+  }, [scanning, nextCursor, loadMore, onSessionExpired])
 
   const detailTransfer = useMemo(
     () => (detailTransferId ? files.items.find(item => item.id === detailTransferId) || null : null),
     [files.items, detailTransferId]
   )
 
-  const hasFilters = directionFilter !== 'all' || categoryFilter !== 'all' || query.trim() !== ''
+  const statusFilter = FILE_STATES.some(([id]) => id === filter) ? filter : ''
   const selectedType = selectedFile ? fileTypeLabel(selectedFile.name) : ''
   const connTone = files.connectionState === 'connected' ? 'online'
     : files.connectionState === 'connecting' ? 'reconnecting' : 'offline'
@@ -129,19 +121,13 @@ export default function FilesPage({ token, user, onSessionExpired, onOpenConvers
     : files.connectionState === 'connecting' ? 'Đang kết nối…' : 'Mất kết nối'
 
   const tabs = [
-    ['all', 'Tất cả', counts.total],
-    ['received', 'Đã nhận', counts.receivedCount],
-    ['sent', 'Đã gửi', counts.sentCount],
-    ...(counts.activeCount > 0 || directionFilter === 'active' ? [['active', 'Đang xử lý', counts.activeCount]] : []),
+    ['all', 'Tất cả'], ['received', 'Đã nhận'], ['sent', 'Đã gửi'], ['active', 'Đang xử lý'],
   ]
 
   return (
     <div className="page files-page">
       <div className="page-header files-page-header">
-        <div>
-          <h1>Tệp đã chia sẻ</h1>
-          <p>Quản lý tệp đã gửi và nhận trong các cuộc trò chuyện.</p>
-        </div>
+        <div className="workspace-title"><MobileMenuButton /><h1>Tệp đã chia sẻ</h1></div>
         <div className="files-header-meta">
           <span className="files-conn-pill" role="status">
             <span className={`status-dot-pulse ${connTone}`} aria-hidden="true" />
@@ -165,7 +151,7 @@ export default function FilesPage({ token, user, onSessionExpired, onOpenConvers
           <div className="file-field">
             <label className="files-sr-only" htmlFor="file-recipient">Người nhận</label>
             <select id="file-recipient" required value={conversationId} onChange={event => setConversationId(event.target.value)}>
-              <option value="">Chọn người nhận…</option>
+              <option value="">{loadingPeers ? 'Đang tải…' : 'Chọn người nhận…'}</option>
               {conversations.map(conversation => <option key={conversation.id} value={conversation.id}
                 disabled={conversation.peer.isDisabled}>
                 {conversation.peer.displayName} (@{conversation.peer.username})
@@ -214,14 +200,14 @@ export default function FilesPage({ token, user, onSessionExpired, onOpenConvers
           </div>
         </form>
 
-        {conversations.length === 0 && onOpenContacts && (
+        {!loadingPeers && !error && conversations.length === 0 && onOpenContacts && (
           <p className="files-empty-contacts">
             Chưa có cuộc trò chuyện nào — <button className="files-inline-link" type="button" onClick={onOpenContacts}>Mở Danh bạ</button> để thêm liên hệ.
           </p>
         )}
       </section>
 
-      {error && (
+      {error && !detailTransfer && (
         <div className="files-alert" role="alert">
           <Icon name="info" size="ico-sm" />
           <span className="files-alert-text">{error}</span>
@@ -232,18 +218,17 @@ export default function FilesPage({ token, user, onSessionExpired, onOpenConvers
       )}
 
       <div className="files-toolbar">
-        <div className="files-tabs" role="tablist" aria-label="Lọc theo chiều truyền">
-          {tabs.map(([id, label, count]) => (
+        <div className="files-tabs" role="group" aria-label="Lọc tệp">
+          {tabs.map(([id, label]) => (
             <button
               key={id}
               type="button"
-              role="tab"
-              aria-selected={directionFilter === id}
-              className={`files-tab${directionFilter === id ? ' active' : ''}${id === 'active' && counts.activeCount > 0 ? ' is-live' : ''}`}
-              onClick={() => setDirectionFilter(id)}
+              aria-pressed={filter === id}
+              className={`files-tab${filter === id ? ' active' : ''}${id === 'active' && counts.active > 0 ? ' is-live' : ''}`}
+              onClick={() => setFilter(id)}
             >
               <span>{label}</span>
-              <span className="files-tab-count">{count}</span>
+              <span className="files-tab-count">{counts[id]}{nextCursor ? '+' : ''}</span>
             </button>
           ))}
         </div>
@@ -267,6 +252,11 @@ export default function FilesPage({ token, user, onSessionExpired, onOpenConvers
           >
             {FILE_CATEGORY_OPTIONS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
           </select>
+          <select className="files-category-select" value={statusFilter} aria-label="Lọc theo trạng thái"
+            onChange={event => setFilter(event.target.value || 'all')}>
+            <option value="">Trạng thái</option>
+            {FILE_STATES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          </select>
           {hasFilters && (
             <button className="btn btn--ghost files-clear-filter" type="button" onClick={clearFilters}>
               Xóa lọc
@@ -275,6 +265,11 @@ export default function FilesPage({ token, user, onSessionExpired, onOpenConvers
         </div>
       </div>
 
+      {scanning && <p className="files-scan" role="status">Đang tìm trong lịch sử tệp…</p>}
+      {historyError && <div className="files-alert" role="alert">
+        <span>{historyError}</span>
+        <button type="button" className="btn" onClick={() => setHistoryError('')}>Thử lại</button>
+      </div>}
       <div className="table-wrap files-table-wrap">
         <table className="files-table">
           <thead>
@@ -330,7 +325,11 @@ export default function FilesPage({ token, user, onSessionExpired, onOpenConvers
                     <div className="files-peer-cell">
                       <Avatar person={{ id: peerId, name: peerName }} size="sm" />
                       <div className="files-peer-meta">
-                        <strong className="files-peer-name">{peerName}</strong>
+                        {onOpenConversation && transfer.conversationId ?
+                          <button type="button" className="files-peer-name" title={`Mở cuộc trò chuyện với ${peerName}`}
+                            aria-label={`Mở cuộc trò chuyện với ${peerName}`}
+                            onClick={() => onOpenConversation(transfer.conversationId)}>{peerName}</button>
+                          : <strong className="files-peer-name">{peerName}</strong>}
                         <small className={`files-dir-tag${sending ? ' is-out' : ' is-in'}`}>
                           <Icon name={sending ? 'arrow_up_right' : 'arrow_down_left'} size="ico-sm" />
                           <span>{sending ? 'Gửi đến' : 'Nhận từ'}</span>
@@ -356,9 +355,6 @@ export default function FilesPage({ token, user, onSessionExpired, onOpenConvers
                     <div className="file-actions">
                       {canRespond && <>
                         <button className="btn btn--primary" disabled={disabled} onClick={() => act('AcceptFile')}>Chấp nhận</button>
-                        {!relay && canSaveFile(transfer) && transfer.fileSizeBytes <= LEGACY_MAX_FILE_BYTES && (
-                          <button className="btn" disabled={disabled} onClick={() => act('AcceptFile', { legacy: true })}>Nhận để tải xuống</button>
-                        )}
                         <button className="btn" disabled={disabled} onClick={() => act('RejectFile')}>Từ chối</button>
                       </>}
                       {active && ownEndpoint && !transfer.savedLocally && (
@@ -366,28 +362,16 @@ export default function FilesPage({ token, user, onSessionExpired, onOpenConvers
                       )}
                       {transfer.downloadUrl && <>
                         <a className="btn btn--primary" href={transfer.downloadUrl} download={transfer.fileName}>Tải xuống</a>
-                        <button className="btn" onClick={() => files.forgetDownload(transfer.id)}>Giải phóng tệp</button>
                       </>}
                       <button
                         className="btn btn--ghost files-detail-btn"
                         type="button"
-                        onClick={() => setDetailTransferId(transfer.id)}
-                        aria-label={`Xem chi tiết tệp ${transfer.fileName}`}
+                        onClick={() => { setError(''); setDetailTransferId(transfer.id) }}
+                        title="Chi tiết tệp" aria-label={`Xem chi tiết tệp ${transfer.fileName}`}
                       >
                         <Icon name="info" size="ico-sm" />
-                        <span>Chi tiết</span>
+                        {!active && !transfer.downloadUrl && <span>Chi tiết</span>}
                       </button>
-                      {onOpenConversation && transfer.conversationId && (
-                        <button
-                          className="btn btn--ghost files-chat-btn"
-                          type="button"
-                          onClick={() => onOpenConversation(transfer.conversationId)}
-                          aria-label={`Mở chat cho tệp ${transfer.fileName}`}
-                          title="Mở cuộc trò chuyện"
-                        >
-                          <Icon name="chat" size="ico-sm" />
-                        </button>
-                      )}
                     </div>
                   </td>
                 </tr>
@@ -396,24 +380,21 @@ export default function FilesPage({ token, user, onSessionExpired, onOpenConvers
           </tbody>
         </table>
 
-        {filteredItems.length === 0 && (
+        {filteredItems.length === 0 && !scanning && !historyError && !loadingPeers && (
           <div className="files-empty">
             <span className="empty-icon-ring" aria-hidden="true"><Icon name="folder" size="ico-lg" /></span>
             <h3>{files.items.length === 0 ? 'Chưa có tệp nào' : 'Không tìm thấy tệp phù hợp'}</h3>
             <p>{files.items.length === 0
               ? 'Các tệp bạn gửi hoặc nhận trong cuộc trò chuyện sẽ xuất hiện ở đây.'
               : 'Thử đổi từ khóa tìm kiếm hoặc bỏ bộ lọc hiện tại.'}</p>
-            {hasFilters && (
-              <button className="btn" type="button" onClick={clearFilters}>Xóa lọc</button>
-            )}
           </div>
         )}
       </div>
 
       {files.items.length > 0 && (
         <div className="files-table-footer">
-          <span>Hiển thị {filteredItems.length} / {files.items.length} tệp</span>
-          {files.nextCursor && (
+          <span>Hiển thị {filteredItems.length} / {files.items.length} tệp{nextCursor ? ' đã tải' : ''}</span>
+          {nextCursor && !hasFilters && (
             <button className="btn" type="button" disabled={!!busy} onClick={() => void perform('more', files.loadMore)}>
               Xem thêm
             </button>
@@ -429,10 +410,11 @@ export default function FilesPage({ token, user, onSessionExpired, onOpenConvers
         connectionState={files.connectionState}
         developerMode={files.developerMode}
         busy={busy}
+        actionError={error}
         onAction={(method, id, extra) => void perform(id, () => files.action(method, id, extra))}
         onForgetDownload={id => files.forgetDownload(id)}
         onOpenConversation={onOpenConversation}
-        onClose={() => setDetailTransferId(null)}
+        onClose={() => { setError(''); setDetailTransferId(null) }}
       />
     </div>
   )

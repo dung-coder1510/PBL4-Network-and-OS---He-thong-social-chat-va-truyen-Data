@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createChatDrafts } from './chatDrafts.js'
 import {
-  createChatConnection, listenForConversationChanges, listenForMessages,
+  createChatConnection, listenForConversationChanges, listenForMessages, listenForTyping,
   sendHeartbeat, startChatConnection, stopChatConnection,
 } from '../services/chatConnection.js'
 import { createHeartbeatLoop } from '../services/heartbeat.js'
@@ -17,6 +18,7 @@ function isAuthenticationError(error) {
 // Giu ket noi va manager text song cung phien dang nhap, ke ca khi nguoi dung roi trang Chat.
 // Cung cap pipeline tin chung, trang thai duong truyen va cac ham dong bo qua React context.
 export function ChatRealtimeProvider({ token, user, onSessionExpired, children }) {
+  const [drafts] = useState(createChatDrafts)
   const [connectionRevision, setConnectionRevision] = useState(0)
   const [connection, setConnection] = useState(null)
   const [connectionState, setConnectionState] = useState('connecting')
@@ -24,6 +26,7 @@ export function ChatRealtimeProvider({ token, user, onSessionExpired, children }
   const [initialSyncDone, setInitialSyncDone] = useState(false)
   const [syncListeners] = useState(() => new Set())
   const [messageListeners] = useState(() => new Set())
+  const [typingListeners] = useState(() => new Set())
   const textTransport = useRef(null)
   const tokenRef = useRef(token)
   const [textStates, setTextStates] = useState({})
@@ -36,6 +39,11 @@ export function ChatRealtimeProvider({ token, user, onSessionExpired, children }
     messageListeners.add(listener)
     return () => messageListeners.delete(listener)
   }, [messageListeners])
+  // Giữ bộ nhận SignalR khi đổi trang, chỉ chuyển trạng thái gõ cho màn hình đang mở.
+  const subscribeTyping = useCallback(listener => {
+    typingListeners.add(listener)
+    return () => typingListeners.delete(listener)
+  }, [typingListeners])
   // Yeu cau manager hien tai mo P2P cho conversation; ref tranh dung manager da cu trong callback.
   const ensureTextSession = useCallback(id => textTransport.current?.ensure(id), [])
   // Gui tin qua manager dang hoat dong; tu choi neu ket noi chua duoc khoi tao.
@@ -164,6 +172,9 @@ export function ChatRealtimeProvider({ token, user, onSessionExpired, children }
     activeConnection.on('AccountUnavailable', unavailable)
     activeConnection.on('AccountAvailabilityChanged', availabilityChanged)
     const removeMessageListener = listenForMessages(activeConnection, message => manager.receiveServer(message))
+    const removeTypingListener = listenForTyping(activeConnection, status => {
+      if (!disposed) for (const listener of typingListeners) listener(status)
+    })
     const removeConversationListener = listenForConversationChanges(activeConnection, () => notifySync())
     startChatConnection(activeConnection).then(async () => {
       if (disposed) return
@@ -191,10 +202,11 @@ export function ChatRealtimeProvider({ token, user, onSessionExpired, children }
       activeConnection.off('AccountUnavailable', unavailable)
       activeConnection.off('AccountAvailabilityChanged', availabilityChanged)
       removeMessageListener()
+      removeTypingListener()
       removeConversationListener()
       void stopChatConnection(activeConnection)
     }
-  }, [connectionRevision, messageListeners, notifySync, onSessionExpired, user.id])
+  }, [connectionRevision, messageListeners, typingListeners, notifySync, onSessionExpired, user.id])
 
   const value = useMemo(() => ({
     connection,
@@ -202,7 +214,7 @@ export function ChatRealtimeProvider({ token, user, onSessionExpired, children }
     connectionError,
     initialSyncDone,
     subscribeSync,
-    subscribeMessages, ensureTextSession, sendTextMessage, textStates,
+    subscribeMessages, subscribeTyping, ensureTextSession, sendTextMessage, textStates, drafts,
     // Tang revision de effect huy bo ket noi cu va khoi tao mot ket noi moi theo yeu cau UI.
     reconnect: () => {
       setConnectionState('connecting')
@@ -210,7 +222,7 @@ export function ChatRealtimeProvider({ token, user, onSessionExpired, children }
       setConnectionRevision(value => value + 1)
     },
   }), [connection, connectionError, connectionState, initialSyncDone, subscribeSync, subscribeMessages,
-    ensureTextSession, sendTextMessage, textStates])
+    subscribeTyping, ensureTextSession, sendTextMessage, textStates, drafts])
 
   return <ChatRealtimeContext.Provider value={value}>{children}</ChatRealtimeContext.Provider>
 }

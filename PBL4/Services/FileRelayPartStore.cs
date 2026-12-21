@@ -10,6 +10,14 @@ internal sealed class FileRelayPartStore : IDisposable
     public const int MaxBufferedPartsPerTransfer = 16;
     public const int MaxGlobalBufferedParts = 64;
     private static readonly SemaphoreSlim DefaultGlobalSlots = new(MaxGlobalBufferedParts, MaxGlobalBufferedParts);
+    private static long globalBufferedBytes;
+    private static int globalBufferedParts;
+    private static long globalPeakBufferedBytes;
+
+    public static long GlobalBufferedBytes => Math.Max(0, Interlocked.Read(ref globalBufferedBytes));
+    public static int GlobalBufferedParts => Math.Max(0, Volatile.Read(ref globalBufferedParts));
+    public static long GlobalPeakBufferedBytes => Math.Max(0, Interlocked.Read(ref globalPeakBufferedBytes));
+    public static long GlobalMaxBufferBytes => (long)MaxGlobalBufferedParts * MaxPartBytes;
 
     private readonly object sync = new();
     private readonly SemaphoreSlim globalSlots;
@@ -22,11 +30,15 @@ internal sealed class FileRelayPartStore : IDisposable
     private readonly string?[] partHashes;
     private int windowBase;
     private int ackedCount;
+    private long bufferedBytes;
+    private int bufferedParts;
     private bool disposed;
 
     public long FileSize { get; }
     public int PartBytes { get; }
     public int TotalParts { get; }
+    public long BufferedBytes { get { lock (sync) return bufferedBytes; } }
+    public int BufferedParts { get { lock (sync) return bufferedParts; } }
     public Task AllAckedTask => allAcked.Task;
 
     public FileRelayPartStore(long fileSize, int partBytes = DefaultPartBytes, SemaphoreSlim? globalSlots = null,
@@ -130,6 +142,11 @@ internal sealed class FileRelayPartStore : IDisposable
                 }
                 partHashes[partIndex] = normalizedHash;
                 slots[partIndex] = slot;
+                bufferedBytes += slot.Length;
+                bufferedParts++;
+                var globalNow = Interlocked.Add(ref globalBufferedBytes, slot.Length);
+                Interlocked.Increment(ref globalBufferedParts);
+                UpdatePeak(ref globalPeakBufferedBytes, globalNow);
                 buffer = null;
                 slotAcquired = false;
                 if (partWaiters.Remove(partIndex, out var waiters))
@@ -208,10 +225,7 @@ internal sealed class FileRelayPartStore : IDisposable
                 onAckedBytes?.Invoke(slot.Length);
                 slot.Released = true;
                 if (slot.ActiveReads == 0)
-                {
-                    ArrayPool<byte>.Shared.Return(slot.Buffer);
-                    globalSlots.Release();
-                }
+                    ReturnSlotLocked(slot);
             }
             while (windowBase < TotalParts && acked[windowBase]) windowBase++;
             WakeWindowWaitersLocked();
@@ -229,10 +243,7 @@ internal sealed class FileRelayPartStore : IDisposable
             {
                 slot.Released = true;
                 if (slot.ActiveReads == 0)
-                {
-                    ArrayPool<byte>.Shared.Return(slot.Buffer);
-                    globalSlots.Release();
-                }
+                    ReturnSlotLocked(slot);
             }
             slots.Clear();
             foreach (var waiters in partWaiters.Values)
@@ -249,11 +260,30 @@ internal sealed class FileRelayPartStore : IDisposable
         {
             slot.ActiveReads--;
             if ((slot.Released || disposed) && slot.ActiveReads == 0)
-            {
-                ArrayPool<byte>.Shared.Return(slot.Buffer);
-                globalSlots.Release();
-            }
+                ReturnSlotLocked(slot);
         }
+    }
+
+    private static void UpdatePeak(ref long peak, long candidate)
+    {
+        long current;
+        while (candidate > (current = Interlocked.Read(ref peak)))
+        {
+            if (Interlocked.CompareExchange(ref peak, candidate, current) == current)
+                break;
+        }
+    }
+
+    private void ReturnSlotLocked(PartSlot slot)
+    {
+        if (slot.Returned) return;
+        slot.Returned = true;
+        bufferedBytes = Math.Max(0, bufferedBytes - slot.Length);
+        bufferedParts = Math.Max(0, bufferedParts - 1);
+        Interlocked.Add(ref globalBufferedBytes, -slot.Length);
+        Interlocked.Decrement(ref globalBufferedParts);
+        ArrayPool<byte>.Shared.Return(slot.Buffer);
+        globalSlots.Release();
     }
 
     private void WakeWindowWaitersLocked(bool cancel = false)
@@ -281,6 +311,7 @@ internal sealed class FileRelayPartStore : IDisposable
         public string Sha256Hex { get; } = sha256Hex;
         public int ActiveReads { get; set; }
         public bool Released { get; set; }
+        public bool Returned { get; set; }
     }
 
     public sealed class PartLease : IDisposable

@@ -14,6 +14,7 @@ namespace PBL4.Data
         public DbSet<FileTransfer> FileTransfers { get; set; }
         public DbSet<Call> Calls { get; set; }
         public DbSet<AdminAuditLog> AdminAuditLogs { get; set; }
+        public DbSet<SystemSetting> SystemSettings { get; set; }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -31,6 +32,9 @@ namespace PBL4.Data
                 entity.Property(e => e.SessionVersion).HasDefaultValue(0);
                 entity.Property(e => e.CreatedAt).HasColumnType("DATETIME2(3)").HasDefaultValueSql("SYSUTCDATETIME()");
                 entity.Property(e => e.LastSeenAt).HasColumnType("DATETIME2(3)");
+                entity.Property(e => e.LastLoginAt).HasColumnType("DATETIME2(3)");
+                entity.Property(e => e.FailedLoginCount).HasDefaultValue(0);
+                entity.Property(e => e.LastFailedLoginAt).HasColumnType("DATETIME2(3)");
                 entity.Property(e => e.RowVersion).IsRowVersion();
 
                 entity.ToTable(t =>
@@ -113,6 +117,9 @@ namespace PBL4.Data
                 entity.Property(e => e.CreatedAt).HasColumnType("DATETIME2(3)").HasDefaultValueSql("SYSUTCDATETIME()");
                 entity.Property(e => e.AcceptedAt).HasColumnType("DATETIME2(3)");
                 entity.Property(e => e.FinishedAt).HasColumnType("DATETIME2(3)");
+                entity.Property(e => e.Transport).HasColumnType("VARCHAR(16)");
+                entity.Property(e => e.Protocol).HasColumnType("VARCHAR(24)");
+                entity.Property(e => e.FailureCode).HasColumnType("VARCHAR(64)");
                 entity.Property(e => e.RowVersion).IsRowVersion();
 
                 entity.HasOne(e => e.Conversation).WithMany(c => c.FileTransfers).HasForeignKey(e => e.ConversationId).OnDelete(DeleteBehavior.Cascade);
@@ -159,21 +166,34 @@ namespace PBL4.Data
             modelBuilder.Entity<AdminAuditLog>(entity =>
             {
                 entity.HasIndex(e => new { e.AdminUserId, e.RequestId }).IsUnique();
-                entity.Property(e => e.Action).HasColumnType("VARCHAR(20)");
+                entity.Property(e => e.Action).HasColumnType("VARCHAR(32)");
                 entity.Property(e => e.CreatedAt).HasColumnType("DATETIME2(3)").HasDefaultValueSql("SYSUTCDATETIME()");
 
                 entity.HasOne(e => e.AdminUser).WithMany().HasForeignKey(e => e.AdminUserId).OnDelete(DeleteBehavior.Restrict);
-                entity.HasOne(e => e.TargetUser).WithMany().HasForeignKey(e => e.TargetUserId).OnDelete(DeleteBehavior.Restrict);
+                entity.HasOne(e => e.TargetUser).WithMany().HasForeignKey(e => e.TargetUserId).OnDelete(DeleteBehavior.Restrict).IsRequired(false);
 
                 entity.ToTable(t =>
                 {
                     t.UseSqlOutputClause(false);
-                    t.HasCheckConstraint("CK_AdminLog_NotSelf", "[AdminUserId] <> [TargetUserId]");
+                    t.HasCheckConstraint("CK_AdminAuditLogs_NoSelf", "[TargetUserId] IS NULL OR [AdminUserId] <> [TargetUserId]");
                     t.HasCheckConstraint("CK_AdminLog_Reason_NoWhiteSpace", "LTRIM(RTRIM([Reason])) <> ''");
-                    t.HasCheckConstraint("CK_AdminLog_ActionLogic",
+                    t.HasCheckConstraint("CK_AdminAuditLogs_Action",
+                        "[Action] IN ('DisableUser', 'EnableUser', 'ResetPassword', 'RevokeSessions', 'ChangeRole', 'CancelTransfer', 'UpdateSettings')");
+                    t.HasCheckConstraint("CK_AdminAuditLogs_StateChange",
                         "([Action] = 'DisableUser' AND [OldIsDisabled] = 0 AND [NewIsDisabled] = 1) OR " +
-                        "([Action] = 'EnableUser' AND [OldIsDisabled] = 1 AND [NewIsDisabled] = 0)");
+                        "([Action] = 'EnableUser' AND [OldIsDisabled] = 1 AND [NewIsDisabled] = 0) OR " +
+                        "([Action] NOT IN ('DisableUser', 'EnableUser'))");
                 });
+            });
+
+            modelBuilder.Entity<SystemSetting>(entity =>
+            {
+                entity.HasKey(e => e.SettingKey);
+                entity.Property(e => e.SettingKey).HasColumnType("VARCHAR(64)");
+                entity.Property(e => e.SettingValue).HasMaxLength(200);
+                entity.Property(e => e.UpdatedAt).HasColumnType("DATETIME2(3)").HasDefaultValueSql("SYSUTCDATETIME()");
+                entity.HasOne(e => e.UpdatedByUser).WithMany().HasForeignKey(e => e.UpdatedByUserId).OnDelete(DeleteBehavior.Restrict).IsRequired(false);
+                entity.ToTable(t => t.UseSqlOutputClause(false));
             });
         }
     }

@@ -1,42 +1,86 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import Icon from '../../components/Icon.jsx'
+import MobileMenuButton from '../../components/layout/MobileMenuButton.jsx'
 import AccountsPanel from './accounts/AccountsPanel.jsx'
 import AuditPanel from './audit/AuditPanel.jsx'
 import MonitoringPanel from './monitoring/MonitoringPanel.jsx'
-import { useAdminQuery } from './useAdminQuery.js'
-import { number, time } from './format.js'
+import OverviewPanel from './overview/OverviewPanel.jsx'
+import ServerPanel from './overview/ServerPanel.jsx'
 import './admin.css'
+import './overview/overview.css'
+import './panels.css'
 
 const sections = [
-  ['users', 'Tài khoản', 'users', 'Tra cứu & quản lý quyền'],
-  ['monitoring', 'Hoạt động hệ thống', 'activity', 'Kết nối - Truyền tệp - Lưu lượng'],
-  ['logs', 'Nhật ký', 'history', 'Lịch sử xử lý tài khoản'],
+  ['overview', 'Tổng quan', 'activity'],
+  ['users', 'Tài khoản', 'users'],
+  ['transfers', 'Truyền tệp', 'file'],
+  ['server', 'Máy chủ', 'shield'],
+  ['logs', 'Nhật ký', 'history'],
 ]
 
-function Overview({ token, active, revision, onFailure }) {
-  const overview = useAdminQuery('/admin/overview', { token, active, revision, onFailure, interval: 15000 })
-  const data = overview.data
-  return <section className="aw-overview" aria-label="Tổng quan tài khoản"><h2 className="aw-sr-only">Tài khoản trên Nối</h2>
-    <dl><div className="aw-total"><dt>Tổng tài khoản</dt><dd>{data ? number(data.total) : '—'}</dd></div>
-      <div><dt><i className="aw-dot aw-dot--good" />Được truy cập</dt><dd>{data ? number(data.enabled) : '—'}</dd></div>
-      <div><dt><i className="aw-dot aw-dot--danger" />Bị khóa</dt><dd>{data ? number(data.disabled) : '—'}</dd></div>
-      <div><dt><i className="aw-dot aw-dot--online" />Đang online</dt><dd>{data ? number(data.online) : '—'}</dd></div></dl>
-    <p className={`aw-overview-update ${overview.error ? 'aw-error' : ''}`} role="status">
-      {overview.error ? `Chưa cập nhật được: ${overview.error}` : data ? `Cập nhật ${time(data.updatedAt)}` : 'Đang tải tổng quan…'}</p>
-  </section>
-}
-
-export default function AdminWorkspace({ token, onSessionExpired, onAccessLost }) {
-  const [section, setSection] = useState('users')
+export default function AdminWorkspace({ token, currentUserId, onSessionExpired, onAccessLost }) {
+  const [section, setSection] = useState('overview')
   const [revision, setRevision] = useState(0)
   const [logTarget, setLogTarget] = useState(null)
+  const [logView, setLogView] = useState(0)
   const [selectedUser, setSelectedUser] = useState(null)
+  const returnTo = useRef(null)
+  const [quickFilter, setQuickFilter] = useState('all')
+  const [accountView, setAccountView] = useState(0)
+  const [transferView, setTransferView] = useState({ filter: 'all', key: 0 })
+
   const fail = useCallback(error => {
     if (error.status === 401) onSessionExpired?.()
     else if (error.status === 403) onAccessLost?.()
   }, [onSessionExpired, onAccessLost])
+
   const changed = useCallback(() => setRevision(value => value + 1), [])
-  function showUser(id) { setSelectedUser(id); setSection('users') }
+
+  const showUser = useCallback(id => {
+    const main = document.getElementById('main')
+    returnTo.current = { section, trigger: document.activeElement, scrollTop: main?.scrollTop }
+    setSelectedUser(id)
+    setSection('users')
+  }, [section])
+
+  function closeUser() {
+    const origin = returnTo.current
+    returnTo.current = null
+    setSelectedUser(null)
+    if (!origin) return
+    setSection(origin.section)
+    requestAnimationFrame(() => {
+      document.getElementById('main')?.scrollTo(0, origin.scrollTop ?? 0)
+      origin.trigger?.focus({ preventScroll: true })
+    })
+  }
+
+  const openLogs = useCallback(user => {
+    returnTo.current = null
+    setSelectedUser(null)
+    setLogTarget(user)
+    setLogView(key => key + 1)
+    setSection('logs')
+  }, [])
+
+  const navigate = useCallback(({
+    section: nextSection,
+    quickFilter: nextQuickFilter,
+    transferFilter: nextTransferFilter,
+    failure,
+    userId,
+    logTarget: nextLogTarget,
+  }) => {
+    if (userId != null) return showUser(userId)
+    if (nextSection === 'logs') return openLogs(nextLogTarget ?? null)
+    if (nextQuickFilter !== undefined) {
+      setQuickFilter(nextQuickFilter)
+      setAccountView(key => key + 1)
+    }
+    if (nextTransferFilter !== undefined) setTransferView(view => ({ filter: nextTransferFilter, failure, key: view.key + 1 }))
+    if (nextSection) setSection(nextSection)
+  }, [openLogs, showUser])
+
   function navigateByKey(event, index) {
     let next
     if (['ArrowDown', 'ArrowRight'].includes(event.key)) next = (index + 1) % sections.length
@@ -44,29 +88,102 @@ export default function AdminWorkspace({ token, onSessionExpired, onAccessLost }
     if (event.key === 'Home') next = 0
     if (event.key === 'End') next = sections.length - 1
     if (next == null) return
-    event.preventDefault(); setSection(sections[next][0]); document.getElementById(`aw-tab-${sections[next][0]}`).focus()
+    event.preventDefault()
+    setSection(sections[next][0])
+    document.getElementById(`aw-tab-${sections[next][0]}`)?.focus()
   }
-  return <div className="page admin-workspace">
-    <header className="aw-header"><div><h1>Quản trị hệ thống</h1></div>
-      <span className="aw-admin-mark"><Icon name="shield" />Quản trị viên</span></header>
-    <div className="aw-layout">
-      <div className="aw-navigation" role="tablist" aria-label="Chức năng quản trị" aria-orientation="horizontal">
-        {sections.map(([key, label, icon, description], index) => <button key={key} id={`aw-tab-${key}`} role="tab" type="button"
-          aria-label={label} aria-describedby={`aw-nav-description-${key}`} aria-selected={section === key} aria-controls={`aw-panel-${key}`} tabIndex={section === key ? 0 : -1}
-          onKeyDown={event => navigateByKey(event, index)} onClick={() => setSection(key)}>
-          <Icon name={icon} /><span><strong>{key === 'monitoring' ? <><span className="aw-nav-full">{label}</span><span className="aw-nav-short">Hoạt động</span></> : label}</strong><span className="aw-sr-only" id={`aw-nav-description-${key}`}>{description}</span></span></button>)}
-      </div>
+
+  return (
+    <div className="page admin-workspace">
+      <header className="aw-header">
+        <div className="aw-title">
+          <MobileMenuButton />
+          <h1>Quản trị hệ thống</h1>
+        </div>
+        <div className="aw-navigation" role="tablist" aria-label="Chức năng quản trị" aria-orientation="horizontal">
+          {sections.map(([key, label, icon], index) => (
+            <button
+              key={key}
+              id={`aw-tab-${key}`}
+              role="tab"
+              type="button"
+              aria-label={label}
+              aria-selected={section === key}
+              aria-controls={`aw-panel-${key}`}
+              tabIndex={section === key ? 0 : -1}
+              onKeyDown={event => navigateByKey(event, index)}
+              onClick={() => setSection(key)}
+            >
+              <Icon name={icon} size="ico-sm" />
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+      </header>
+
       <div className="aw-main">
+        <section id="aw-panel-overview" role="tabpanel" aria-labelledby="aw-tab-overview" hidden={section !== 'overview'}>
+          <OverviewPanel
+            token={token}
+            active={section === 'overview'}
+            revision={revision}
+            onFailure={fail}
+            onNavigate={navigate}
+          />
+        </section>
+
         <section id="aw-panel-users" role="tabpanel" aria-labelledby="aw-tab-users" hidden={section !== 'users'}>
-          <Overview token={token} active={section === 'users'} revision={revision} onFailure={fail} />
-          <AccountsPanel token={token} active={section === 'users'} revision={revision} onFailure={fail} onChanged={changed}
-            selected={selectedUser} onSelected={setSelectedUser} onLogs={user => { setLogTarget(user); setSection('logs') }} /></section>
-        <section id="aw-panel-monitoring" role="tabpanel" aria-labelledby="aw-tab-monitoring" hidden={section !== 'monitoring'}>
-          <MonitoringPanel token={token} active={section === 'monitoring'} onFailure={fail} onUser={showUser} /></section>
+          <AccountsPanel
+            token={token}
+            currentUserId={currentUserId}
+            accountView={accountView}
+            active={section === 'users'}
+            revision={revision}
+            onFailure={fail}
+            onChanged={changed}
+            selected={selectedUser}
+            onSelected={setSelectedUser}
+            onClose={closeUser}
+            quickFilter={quickFilter}
+            onQuickFilter={setQuickFilter}
+            onLogs={openLogs}
+          />
+        </section>
+
+        <section id="aw-panel-transfers" role="tabpanel" aria-labelledby="aw-tab-transfers" hidden={section !== 'transfers'}>
+          <MonitoringPanel
+            token={token}
+            active={section === 'transfers'}
+            key={transferView.key}
+            initialFilter={transferView.filter}
+            initialFailure={transferView.failure}
+            onFailure={fail}
+            onUser={showUser}
+          />
+        </section>
+
+        <section id="aw-panel-server" role="tabpanel" aria-labelledby="aw-tab-server" hidden={section !== 'server'}>
+          <ServerPanel
+            token={token}
+            active={section === 'server'}
+            onChanged={changed}
+            onFailure={fail}
+          />
+        </section>
+
         <section id="aw-panel-logs" role="tabpanel" aria-labelledby="aw-tab-logs" hidden={section !== 'logs'}>
-          <AuditPanel token={token} active={section === 'logs'} revision={revision} onFailure={fail} target={logTarget}
-            onClearTarget={() => setLogTarget(null)} onUser={showUser} /></section>
+          <AuditPanel
+            key={logView}
+            token={token}
+            active={section === 'logs'}
+            revision={revision}
+            onFailure={fail}
+            target={logTarget}
+            onClearTarget={() => setLogTarget(null)}
+            onUser={showUser}
+          />
+        </section>
       </div>
     </div>
-  </div>
+  )
 }

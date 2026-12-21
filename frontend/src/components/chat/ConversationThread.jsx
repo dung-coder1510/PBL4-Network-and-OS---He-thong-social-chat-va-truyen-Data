@@ -1,6 +1,7 @@
-import { Fragment, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import Avatar from '../Avatar.jsx'
 import Icon from '../Icon.jsx'
+import ActionMenu from '../ActionMenu.jsx'
 import { textRouteLabel } from '../../services/textProtocol.js'
 import FileMessageCard from './FileMessageCard.jsx'
 import { chatTimeline, formatTimeDivider, shouldShowTimeDivider } from '../../utils/chatTimeline.js'
@@ -13,12 +14,12 @@ function formatTime(value) {
 }
 
 // Ve thread, receipt, route va o soan tin; nhan callback xu ly nghiep vu tu ChatPage.
-// Ban nhap nam trong component; key conversation o cha giup reset khi doi nguoi nhan.
-export default function ConversationThread({ conversation, loading, error, messages,
+// Bản nháp dùng chung trong phiên đăng nhập, tách riêng theo mã cuộc trò chuyện.
+export default function ConversationThread({ conversation, conversationId, drafts, onFollowChange, loading, error, messages,
   currentUserId, historyLoading, historyError, hasOlder, connectionState, connectionError,
   peerTyping, onTypingChange, onBack, onRetry, onRetryHistory, onLoadOlder, onSend,
   onRetryMessage, onReconnect, onCreate, onSendFile, sendWithEnter = true, textState, onAddContact,
-  transfers = [], fileHistoryLoading, fileHistoryError, relayAvailable }) {
+  transfers = [], fileHistoryLoading, fileHistoryError, relayAvailable, developerMode }) {
   const peer = conversation?.peer
   const hasPeer = Boolean(peer)
   const isStranger = conversation?.isContact === false
@@ -27,8 +28,9 @@ export default function ConversationThread({ conversation, loading, error, messa
   const composerWrapRef = useRef(null)
   const messageList = useRef(null)
   const draftInput = useRef(null)
-  const scrollStateRef = useRef({ conversationId: null, firstKey: null, lastKey: null, scrollHeight: 0, scrollTop: 0 })
-  const [draft, setDraft] = useState('')
+  const scrollStateRef = useRef({ follow: true })
+  const [newMessages, setNewMessages] = useState(false)
+  const draft = useSyncExternalStore(drafts.subscribe, () => drafts.read(conversationId))
   const [sending, setSending] = useState(false)
   const [sendError, setSendError] = useState('')
   const fileInput = useRef(null)
@@ -39,27 +41,37 @@ export default function ConversationThread({ conversation, loading, error, messa
   const firstKey = timeline[0]?.key ?? null
   const lastKey = timeline.at(-1)?.key ?? null
 
-  // Cuon xuong cuoi khi doi hoi thoai hoac co tin moi; giu nguyen vi tri khi nap them tin cu hon o dau danh sach.
-  useLayoutEffect(() => {
+  function updateScroll(list) {
+    if (!list.clientHeight) return
+    const position = scrollStateRef.current
+    position.scrollHeight = list.scrollHeight
+    position.scrollTop = list.scrollTop
+    position.follow = list.scrollHeight - list.scrollTop - list.clientHeight < 32
+    if (position.follow) setNewMessages(false)
+    onFollowChange(position.follow)
+  }
+
+  function jumpToLatest() {
     const list = messageList.current
     if (!list) return
-    const previous = scrollStateRef.current
-    const sameConversation = previous.conversationId === (conversation?.id ?? null)
-    const prependedOlder = sameConversation && previous.firstKey && firstKey &&
-      firstKey !== previous.firstKey && lastKey === previous.lastKey
-    if (prependedOlder) {
-      list.scrollTop = previous.scrollTop + (list.scrollHeight - previous.scrollHeight)
-    } else {
+    list.scrollTop = list.scrollHeight
+    updateScroll(list)
+  }
+
+  // Giữ chỗ khi tải lịch sử. Chỉ theo tin mới nếu đang ở cuối cuộc trò chuyện.
+  useLayoutEffect(() => {
+    const list = messageList.current
+    if (!list || !list.clientHeight) return
+    const position = scrollStateRef.current
+    if (position.firstKey && firstKey !== position.firstKey && lastKey === position.lastKey) {
+      list.scrollTop = position.scrollTop + list.scrollHeight - position.scrollHeight
+    } else if (!position.lastKey || position.follow) {
       list.scrollTop = list.scrollHeight
+    } else if (lastKey && lastKey !== position.lastKey) {
+      setNewMessages(true)
     }
-    scrollStateRef.current = {
-      conversationId: conversation?.id ?? null,
-      firstKey,
-      lastKey,
-      scrollHeight: list.scrollHeight,
-      scrollTop: list.scrollTop,
-    }
-  }, [conversation?.id, timeline.length, firstKey, lastKey])
+    Object.assign(position, { firstKey, lastKey, scrollHeight: list.scrollHeight, scrollTop: list.scrollTop })
+  }, [conversation?.id, loading, timeline.length, firstKey, lastKey])
 
   // Do lai noi dung de o nhap tu gian khi go, dan chu va thu gon khi xoa hoac gui xong.
   useLayoutEffect(() => {
@@ -74,14 +86,18 @@ export default function ConversationThread({ conversation, loading, error, messa
     const input = draftInput.current
     if (!input) return
     let previousWidth = input.clientWidth
+    let frame
     const observer = new ResizeObserver(() => {
       if (input.clientWidth === previousWidth) return
       previousWidth = input.clientWidth
-      input.style.height = 'auto'
-      input.style.height = `${input.scrollHeight}px`
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        input.style.height = 'auto'
+        input.style.height = `${input.scrollHeight}px`
+      })
     })
     observer.observe(input)
-    return () => observer.disconnect()
+    return () => { observer.disconnect(); cancelAnimationFrame(frame) }
   }, [loading, error])
 
   // Dong bo khoang dem tren/duoi cua danh sach tin nhan theo chieu cao 2 thanh island noi.
@@ -90,7 +106,7 @@ export default function ConversationThread({ conversation, loading, error, messa
     if (!stage) return undefined
     const syncOffsets = () => {
       const list = messageList.current
-      const nearBottom = list ? (list.scrollHeight - list.scrollTop - list.clientHeight) < 28 : false
+      const nearBottom = scrollStateRef.current.follow
       const stranger = strangerRef.current
       const composer = composerWrapRef.current
       stage.style.setProperty('--stranger-offset', stranger ? `${stranger.offsetTop + stranger.offsetHeight - 6}px` : '0px')
@@ -101,6 +117,7 @@ export default function ConversationThread({ conversation, loading, error, messa
     const observer = new ResizeObserver(syncOffsets)
     if (strangerRef.current) observer.observe(strangerRef.current)
     if (composerWrapRef.current) observer.observe(composerWrapRef.current)
+    observer.observe(stage)
     return () => observer.disconnect()
   }, [loading, error, hasPeer, isStranger])
 
@@ -112,9 +129,12 @@ export default function ConversationThread({ conversation, loading, error, messa
     setSending(true)
     setSendError('')
     try {
+      jumpToLatest()
       await onSend(content)
-      setDraft('')
-      onTypingChange(false)
+      if (drafts.read(conversationId) === draft) {
+        drafts.write(conversationId, '')
+        if (messageList.current) onTypingChange(false)
+      }
     } catch (failure) {
       setSendError(formatUserError(failure, 'Chưa gửi được tin nhắn.'))
     } finally {
@@ -127,6 +147,7 @@ export default function ConversationThread({ conversation, loading, error, messa
     setSendError('')
     try {
       await onRetryMessage(message)
+      if (drafts.read(conversationId).trim() === message.content) drafts.write(conversationId, '')
     } catch (failure) {
       setSendError(formatUserError(failure, 'Chưa gửi lại được tin nhắn.'))
     }
@@ -158,6 +179,11 @@ export default function ConversationThread({ conversation, loading, error, messa
   const presenceLabel = peer?.isOnline ? 'Đang hoạt động'
     : peer?.lastSeenAt ? `Hoạt động ${new Date(peer.lastSeenAt).toLocaleString('vi-VN')}` : 'Ngoại tuyến'
 
+  const route = textState?.route
+  const routeLabel = connectionState !== 'connected' ? 'Mất kết nối'
+    : developerMode ? textRouteLabel(textState)
+      : route === 'direct' ? 'Trực tiếp' : route === 'webrtc' ? 'Đã kết nối' : 'Qua máy chủ'
+
   return (
     <section className="thread" aria-label={peer ? `Cuộc trò chuyện với ${peer.displayName}` : 'Nội dung trò chuyện'} aria-busy={loading}>
       <header className="thread-header">
@@ -167,14 +193,17 @@ export default function ConversationThread({ conversation, loading, error, messa
             <h2 className="thread-name" title={`@${peer.username}`}>{peer.displayName}</h2>
             <div className="thread-meta">
               <div className="thread-identity">
-                {conversation.isContact === false && <span className="stranger-label">NGƯỜI LẠ</span>}
+                {isStranger && <span className="stranger-label">NGƯỜI LẠ</span>}
+                <span className="thread-username" title={`@${peer.username}`}>@{peer.username}</span>
+              </div>
+              <div className="thread-activity">
                 <p className={`chat-connection-state${peer.isOnline ? ' connected' : ''}`} title={presenceLabel}>
                   {peerTyping ? 'Đang nhập…' : presenceLabel}
                 </p>
+                <p className="text-route" role="status" data-route={textState?.route || 'signalr'} title={routeLabel}>
+                  {routeLabel}
+                </p>
               </div>
-              <p className="text-route" role="status" data-route={textState?.route || 'signalr'}>
-                {connectionState === 'connected' ? textRouteLabel(textState) : 'Đường truyền text đã ngắt'}
-              </p>
             </div>
           </div></> : <h2 className="thread-name">Trò chuyện</h2>}
       </header>
@@ -194,11 +223,7 @@ export default function ConversationThread({ conversation, loading, error, messa
             </div>
           </aside>}
           <div className="messages" ref={messageList} role="log" aria-live="polite" aria-busy={historyLoading || fileHistoryLoading}
-            onScroll={() => {
-              if (!messageList.current) return
-              scrollStateRef.current.scrollTop = messageList.current.scrollTop
-              scrollStateRef.current.scrollHeight = messageList.current.scrollHeight
-            }}>
+            onScroll={event => updateScroll(event.currentTarget)}>
             {hasOlder && <button className="btn conversation-older" type="button" onClick={onLoadOlder} disabled={historyLoading || fileHistoryLoading}>Xem tin nhắn cũ hơn</button>}
             {historyLoading && !messages.length && <p className="conversation-feedback" role="status">Đang tải lịch sử…</p>}
             {historyError && <div className="conversation-feedback" role="alert"><p>{historyError}</p><button className="btn" type="button" onClick={onRetryHistory}>Thử lại</button></div>}
@@ -252,6 +277,9 @@ export default function ConversationThread({ conversation, loading, error, messa
               </Fragment>
             })}
           </div>
+          {newMessages && <button type="button" className="btn jump-latest" onClick={jumpToLatest}>
+            Tin nhắn mới <span aria-hidden="true">↓</span>
+          </button>}
           <form className="composer-wrap" ref={composerWrapRef} onSubmit={submit}>
             {connectionError && (
               <div className="composer-alert" role="alert">
@@ -280,33 +308,36 @@ export default function ConversationThread({ conversation, loading, error, messa
             )}
             {sendingFile && <p className="composer-file-notice" role="status">Đang chuẩn bị tệp…</p>}
             <div className="composer">
-              <textarea ref={draftInput} rows={1} value={draft} onChange={event => {
-                setDraft(event.target.value)
+              <textarea aria-label={`Tin nhắn cho ${peer.displayName}`} ref={draftInput} rows={1} value={draft} onChange={event => {
+                drafts.write(conversationId, event.target.value)
                 onTypingChange(Boolean(event.target.value.trim()))
               }} maxLength={4000}
                 disabled={peer.isDisabled || connectionState !== 'connected'}
                 onKeyDown={event => {
-                  if (sendWithEnter && event.key === 'Enter' && !event.shiftKey) {
+                  if (sendWithEnter && !event.nativeEvent.isComposing && event.key === 'Enter' && !event.shiftKey) {
                     event.preventDefault()
                     event.currentTarget.form?.requestSubmit()
                   }
                 }}
-                placeholder={peer.isDisabled ? 'Tài khoản này hiện không khả dụng.' : connectionState === 'connected' ? `Nhắn gì đó cho ${peer.displayName}…` : 'Đang chờ kết nối tin nhắn…'} />
+                placeholder={peer.isDisabled ? 'Tài khoản này hiện không khả dụng.' : connectionState === 'connected' ? 'Nhập tin nhắn…' : 'Đang chờ kết nối…'} />
               <div className="composer-bottom">
                 <div className="composer-file-tools">
                   <input ref={fileInput} type="file" hidden aria-label={`Chọn tệp gửi cho ${peer.displayName}`}
                     disabled={sendingFile || peer.isDisabled || (!relayAvailable && connectionState !== 'connected')}
                     onChange={selectFile} />
-                  <button className="btn composer-file-button" type="button"
-                    onClick={() => chooseFile('webrtc')}
-                    disabled={sendingFile || peer.isDisabled || connectionState !== 'connected'}
-                    aria-label={`Gửi file cho ${peer.displayName}`}>
-                    <Icon name="paperclip" size="ico-sm" />{sendingFile ? 'Đang chuẩn bị…' : 'Gửi file'}
-                  </button>
-                  {relayAvailable && <button className="btn composer-file-button" type="button"
-                    disabled={sendingFile || peer.isDisabled} onClick={() => chooseFile('https')}>
-                    Gửi qua máy chủ
-                  </button>}
+                  {relayAvailable ? (
+                    <ActionMenu label="Đính kèm tệp" icon="paperclip" above disabled={sendingFile || peer.isDisabled}>
+                      <button type="button" onClick={() => chooseFile('webrtc')}
+                        disabled={connectionState !== 'connected'}>Ưu tiên gửi trực tiếp</button>
+                      <button type="button" onClick={() => chooseFile('https')}>Gửi qua máy chủ</button>
+                    </ActionMenu>
+                  ) : (
+                    <button className="icon-btn" type="button" aria-label="Đính kèm tệp" title="Đính kèm tệp"
+                      onClick={() => chooseFile('webrtc')}
+                      disabled={sendingFile || peer.isDisabled || connectionState !== 'connected'}>
+                      <Icon name="paperclip" />
+                    </button>
+                  )}
                   {draft.length > 0 && (
                     <span className={`composer-count${draft.length >= 3600 ? ' warn' : ''}`}>{draft.length}/4000</span>
                   )}

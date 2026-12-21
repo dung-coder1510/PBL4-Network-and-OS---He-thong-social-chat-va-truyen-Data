@@ -1,37 +1,286 @@
 import { useState } from 'react'
-import { bytes, number } from '../format.js'
 import { Empty } from '../AdminUi.jsx'
+import { bytes, number, parseDate, time, timeShort } from '../format.js'
 
-function RequestGraph({ metrics }) {
-  const end = Math.floor(Date.parse(metrics.generatedAt) / 5000) * 5000
-  const values = ['HTTP', 'SignalR'].map(kind => Array.from({ length: 60 }, (_, i) =>
-    metrics.series.find(point => point.kind === kind && Date.parse(point.at) === end - (59 - i) * 5000)?.requestsPerSecond || 0))
-  const peak = Math.max(1, ...values.flat())
-  return <figure className="aw-traffic-graph"><figcaption><div><h3>Nhịp request</h3><p>Số request mỗi giây trong 5 phút gần nhất</p></div>
-    <div className="aw-graph-legend"><span><i className="aw-http-key" />HTTP</span><span><i className="aw-hub-key" />SignalR</span></div></figcaption>
-    <div className="aw-graph-body"><div className="aw-graph-scale"><span>{number(peak)}</span><span>{number(peak / 2)}</span><span>0</span></div>
-      <svg viewBox="0 0 590 150" preserveAspectRatio="none" role="img" aria-label={`Biểu đồ request: đỉnh HTTP ${number(Math.max(...values[0]))}, SignalR ${number(Math.max(...values[1]))} request mỗi giây`}>
-        {[10, 75, 140].map(y => <line key={y} x1="0" y1={y} x2="590" y2={y} className="aw-graph-grid" />)}
-        {values.map((points, i) => <polyline key={i} className={i ? 'aw-hub-line' : 'aw-http-line'}
-          points={points.map((value, j) => `${j * 10},${140 - value / peak * 130}`).join(' ')} fill="none" strokeWidth="2" vectorEffect="non-scaling-stroke" />)}
-      </svg></div><div className="aw-graph-axis"><span>5 phút trước</span><span>Hiện tại</span></div>
-  </figure>
+const WIDTH = 640
+const HEIGHT = 160
+const PAD_X = 6
+const PAD_Y = 8
+
+function computeCoords(items, peak, bucketCount) {
+  if (items.length === 0) return []
+  const denom = Math.max(1, bucketCount - 1)
+  return items.map((item, index) => {
+    const x = PAD_X + (index / denom) * (WIDTH - PAD_X * 2)
+    const y = HEIGHT - PAD_Y - (item.requestsPerSecond / peak) * (HEIGHT - PAD_Y * 2)
+    return { x, y, item }
+  })
+}
+
+function toLinePoints(coords) {
+  return coords.map(point => `${point.x.toFixed(1)},${point.y.toFixed(1)}`).join(' ')
+}
+
+function toAreaPath(coords) {
+  if (coords.length < 2) return ''
+  const baseline = HEIGHT - PAD_Y
+  const first = coords[0]
+  const last = coords[coords.length - 1]
+  const line = coords.map(point => `L${point.x.toFixed(1)},${point.y.toFixed(1)}`).join(' ')
+  return `M${first.x.toFixed(1)},${baseline} ${line} L${last.x.toFixed(1)},${baseline} Z`
+}
+
+function protocolKey(value) {
+  return value === 'SignalR' || value === 'hub' ? 'hub' : 'http'
+}
+
+function RequestChart({ series = [] }) {
+  const [hoverIndex, setHoverIndex] = useState(null)
+
+  // The API omits empty five-second buckets. Use the same time axis for both protocols.
+  const samples = new Map()
+  for (const item of series) {
+    const at = parseDate(item.at)?.getTime()
+    if (at == null) continue
+    if (!samples.has(at)) samples.set(at, {})
+    samples.get(at)[protocolKey(item.kind)] = item.requestsPerSecond
+  }
+  const end = Math.max(...samples.keys())
+  const start = Math.max(end - 895000, Math.min(...samples.keys()))
+  const bucketCount = samples.size ? Math.floor((end - start) / 5000) + 1 : 0
+  const protocolSeries = kind => Array.from({ length: bucketCount }, (_, index) => {
+    const at = start + index * 5000
+    return { at, requestsPerSecond: samples.get(at)?.[kind] ?? 0 }
+  })
+  const http = protocolSeries('http')
+  const hub = protocolSeries('hub')
+
+  if (bucketCount === 0) {
+    return (
+      <Empty icon="activity" title="Chưa có dữ liệu chuỗi thời gian">
+        Biểu đồ lưu lượng HTTP và SignalR sẽ xuất hiện khi có yêu cầu gửi đến máy chủ.
+      </Empty>
+    )
+  }
+
+  const allValues = [...http, ...hub].map(item => item.requestsPerSecond)
+  const peak = Math.max(...allValues) || 1
+  const mid = peak / 2
+
+  const httpCoords = computeCoords(http, peak, bucketCount)
+  const hubCoords = computeCoords(hub, peak, bucketCount)
+
+  const latestHttp = http[http.length - 1]?.requestsPerSecond ?? 0
+  const latestHub = hub[hub.length - 1]?.requestsPerSecond ?? 0
+
+  const activeIndex = hoverIndex != null && hoverIndex < bucketCount ? hoverIndex : null
+  const hoveredHttp = activeIndex != null ? httpCoords[activeIndex] : null
+  const hoveredHub = activeIndex != null ? hubCoords[activeIndex] : null
+  const cursorX = hoveredHttp?.x ?? hoveredHub?.x
+  const hoveredAt = hoveredHttp?.item.at ?? hoveredHub?.item.at
+
+  function handleMouseMove(event) {
+    if (bucketCount <= 1) {
+      setHoverIndex(0)
+      return
+    }
+    const rect = event.currentTarget.getBoundingClientRect()
+    if (!rect.width) return
+    const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width))
+    setHoverIndex(Math.round(ratio * (bucketCount - 1)))
+  }
+
+  const timelineRef = http.length > 0 ? http : hub
+  const firstAt = timelineRef[0]?.at
+  const lastAt = timelineRef[timelineRef.length - 1]?.at
+
+  return (
+    <figure className="aw-traffic-graph">
+      <figcaption>
+        <div>
+          <h3>Lưu lượng yêu cầu mỗi giây (req/s)</h3>
+          <p>Mức cao nhất: {number(peak)} req/s</p>
+        </div>
+        <div className="aw-graph-legend">
+          <span>
+            <i className="aw-http-key" aria-hidden="true" />
+            HTTP API ({number(latestHttp)} req/s)
+          </span>
+          <span>
+            <i className="aw-hub-key" aria-hidden="true" />
+            SignalR Hub ({number(latestHub)} req/s)
+          </span>
+        </div>
+      </figcaption>
+
+      <div className="aw-graph-body">
+        <div className="aw-graph-scale" aria-hidden="true">
+          <span>{number(peak)}</span>
+          <span>{number(mid)}</span>
+          <span>0</span>
+        </div>
+
+        <svg
+          viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
+          preserveAspectRatio="none"
+          role="img"
+          aria-label={`Biểu đồ lưu lượng HTTP và SignalR Hub, đỉnh ${number(peak)} yêu cầu/giây`}
+          onMouseMove={handleMouseMove}
+          onMouseLeave={() => setHoverIndex(null)}
+        >
+          <defs>
+            <linearGradient id="aw-http-fill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.24" />
+              <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.01" />
+            </linearGradient>
+            <linearGradient id="aw-hub-fill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="var(--green)" stopOpacity="0.2" />
+              <stop offset="100%" stopColor="var(--green)" stopOpacity="0.01" />
+            </linearGradient>
+          </defs>
+
+          <line className="aw-graph-grid" x1="0" y1={PAD_Y} x2={WIDTH} y2={PAD_Y} />
+          <line className="aw-graph-grid" x1="0" y1={HEIGHT / 2} x2={WIDTH} y2={HEIGHT / 2} />
+          <line className="aw-graph-grid" x1="0" y1={HEIGHT - PAD_Y} x2={WIDTH} y2={HEIGHT - PAD_Y} />
+
+          {bucketCount === 1 && (
+            <>
+              <circle cx={httpCoords[0].x} cy={httpCoords[0].y} r="4" fill="var(--accent)" />
+              <circle cx={hubCoords[0].x} cy={hubCoords[0].y} r="4" fill="var(--green)" />
+            </>
+          )}
+          {httpCoords.length > 1 && (
+            <>
+              <path d={toAreaPath(httpCoords)} fill="url(#aw-http-fill)" />
+              <polyline
+                className="aw-http-line"
+                fill="none"
+                strokeWidth="2.2"
+                points={toLinePoints(httpCoords)}
+              />
+            </>
+          )}
+
+          {hubCoords.length > 1 && (
+            <>
+              <path d={toAreaPath(hubCoords)} fill="url(#aw-hub-fill)" />
+              <polyline
+                className="aw-hub-line"
+                fill="none"
+                strokeWidth="2.2"
+                points={toLinePoints(hubCoords)}
+              />
+            </>
+          )}
+
+          {cursorX != null && (
+            <>
+              <line className="aw-graph-cursor" x1={cursorX} y1={4} x2={cursorX} y2={HEIGHT - 4} />
+              {hoveredHttp && (
+                <circle cx={hoveredHttp.x} cy={hoveredHttp.y} r="4" fill="var(--accent)" />
+              )}
+              {hoveredHub && (
+                <circle cx={hoveredHub.x} cy={hoveredHub.y} r="4" fill="var(--green)" />
+              )}
+            </>
+          )}
+        </svg>
+
+        {activeIndex != null && (
+          <div className="aw-graph-tooltip" role="status">
+            <span>{hoveredAt ? time(hoveredAt) : ''}</span>
+            <span>HTTP: <strong>{number(hoveredHttp?.item.requestsPerSecond ?? 0)}</strong>/s</span>
+            <span>SignalR: <strong>{number(hoveredHub?.item.requestsPerSecond ?? 0)}</strong>/s</span>
+          </div>
+        )}
+      </div>
+
+      <div className="aw-graph-axis" aria-hidden="true">
+        <span>{firstAt ? timeShort(firstAt) : ''}</span>
+        <span>{lastAt ? timeShort(lastAt) : ''}</span>
+      </div>
+    </figure>
+  )
 }
 
 export default function TrafficView({ metrics }) {
-  const [kind, setKind] = useState('')
-  const rows = metrics.operations.filter(item => !kind || item.kind === kind)
-  return <><RequestGraph metrics={metrics} />
-    <div className="aw-subheading"><div><h3>Thời gian xử lý và lưu lượng</h3><p>Thống kê các mẫu còn giữ, tối đa 15 phút gần nhất.</p></div>
-      <label className="aw-inline-select">Loại request<select aria-label="Loại request" value={kind} onChange={event => setKind(event.target.value)}><option value="">Tất cả</option><option>HTTP</option><option>SignalR</option></select></label></div>
-    <div className="aw-table-wrap"><table><thead><tr><th>Thao tác</th><th>Số mẫu</th><th>Lỗi / Từ chối / Hủy</th><th>TB / p95</th><th>Dữ liệu vào / ra</th></tr></thead>
-      <tbody>{rows.map(op => <tr key={op.kind + op.operation}><td><span className={`aw-protocol ${op.kind === 'HTTP' ? 'is-http' : 'is-hub'}`}>{op.kind}</span>
-        <code className="aw-operation-name">{op.operation}</code></td><td>{number(op.count)}</td>
-        <td><span className={op.errors ? 'aw-error' : ''}>{number(op.errors)}</span> / {number(op.rejected)} / {number(op.cancelled)}</td>
-        <td>{number(op.averageMs)} / {number(op.p95Ms)} <small>ms</small></td><td>{bytes(op.inBytes)} / {bytes(op.outBytes)}</td></tr>)}</tbody></table>
-      {!rows.length && <Empty icon="activity" title="Chưa có mẫu request">Dữ liệu sẽ xuất hiện khi ứng dụng có hoạt động.</Empty>}</div>
-    <details className="aw-measurement-note"><summary>Cách đọc số liệu</summary><p>Thời gian xử lý gồm thời gian chạy và chờ ở backend. p95 là thời gian mà 95% mẫu không vượt quá; đây không phải độ trễ mạng.</p>
-      <p>HTTP đo payload đọc và ghi. SignalR ước tính kích thước JSON của lời gọi; không tính sự kiện phát đi. Tệp truyền qua WebRTC không đi qua các bộ đếm này.</p>
-      <p>Giữ tối đa 20.000 mẫu. {metrics.droppedSamples > 0 ? `Đã loại ${number(metrics.droppedSamples)} mẫu khi đạt giới hạn; thống kê có thể không phản ánh toàn bộ lưu lượng.` : 'Heartbeat được ghi nhận riêng trong danh sách thao tác.'}</p></details>
-  </>
+  const [kindFilter, setKindFilter] = useState('all')
+  const operations = (metrics?.operations || [])
+    .map(item => ({ ...item, kind: protocolKey(item.kind) }))
+    .filter(item => kindFilter === 'all' || item.kind === kindFilter)
+
+  return (
+    <>
+      <RequestChart series={metrics?.series || []} />
+
+      <div className="aw-toolbar">
+        <span className="aw-caption">Chi tiết thao tác HTTP API & SignalR Hub</span>
+        <label className="aw-inline-select">
+          Giao thức
+          <select aria-label="Giao thức" value={kindFilter} onChange={event => setKindFilter(event.target.value)}>
+            <option value="all">Tất cả</option>
+            <option value="http">HTTP API</option>
+            <option value="hub">SignalR Hub</option>
+          </select>
+        </label>
+      </div>
+
+      {operations.length === 0 ? (
+        <Empty icon="activity" title="Chưa ghi nhận thao tác nào">
+          Chưa có lệnh HTTP hoặc SignalR nào khớp bộ lọc hiện tại.
+        </Empty>
+      ) : (
+        <div className="aw-table-wrap" role="region" aria-label="Bảng hiệu năng thao tác">
+          <table className="aw-traffic-table">
+            <colgroup>
+              <col style={{ width: '30%' }} />
+              <col style={{ width: '8%' }} />
+              <col style={{ width: '7%' }} />
+              <col style={{ width: '14%' }} />
+              <col style={{ width: '10%' }} />
+              <col style={{ width: '10%' }} />
+              <col style={{ width: '21%' }} />
+            </colgroup>
+            <thead>
+              <tr>
+                <th>Thao tác</th>
+                <th className="aw-num">Lượt</th>
+                <th className="aw-num">Lỗi</th>
+                <th className="aw-num">Hủy / Từ chối</th>
+                <th className="aw-num">TB</th>
+                <th className="aw-num">P95</th>
+                <th className="aw-num">Vào / Ra</th>
+              </tr>
+            </thead>
+            <tbody>
+              {operations.map(item => (
+                <tr key={`${item.kind}-${item.operation}`}>
+                  <td>
+                    <span className={`aw-protocol${item.kind === 'hub' ? ' is-hub' : ''}`}>
+                      {item.kind === 'hub' ? 'HUB' : 'HTTP'}
+                    </span>
+                    <span className="aw-operation-name" title={item.operation}>{item.operation}</span>
+                  </td>
+                  <td className="aw-num">{number(item.count)}</td>
+                  <td className={`aw-num${item.errors > 0 ? ' aw-error' : ''}`}>
+                    {number(item.errors)}
+                  </td>
+                  <td className="aw-num">
+                    {number(item.cancelled)} / {number(item.rejected)}
+                  </td>
+                  <td className="aw-num">{number(item.averageMs)} ms</td>
+                  <td className={`aw-num${item.p95Ms > 500 ? ' aw-warn' : ''}`}>
+                    {number(item.p95Ms)} ms
+                  </td>
+                  <td className="aw-num">
+                    {bytes(item.inBytes)} / {bytes(item.outBytes)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  )
 }

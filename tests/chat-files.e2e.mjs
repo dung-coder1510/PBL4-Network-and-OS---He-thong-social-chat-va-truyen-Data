@@ -39,9 +39,13 @@ function instrument() {
 // Dang nhap va mo chat qua UI that; byte file van truyen tren DataChannel that.
 async function login(page, index, peerIndex = null) {
   await page.goto(origin, { waitUntil: 'networkidle' })
-  await page.getByLabel('Tên đăng nhập').fill(run.names[index])
-  await page.getByLabel('Mật khẩu').fill(run.password)
-  await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click()
+  const loginField = page.getByLabel('Tên đăng nhập')
+  await loginField.or(page.locator('.conv-list h2')).waitFor()
+  if (await loginField.isVisible()) {
+    await loginField.fill(run.names[index])
+    await page.getByLabel('Mật khẩu').fill(run.password)
+    await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click()
+  }
   await page.locator('.conv-list h2').waitFor()
   if (peerIndex !== null) {
     await page.getByRole('button', { name: `Mở cuộc trò chuyện với ${run.names[peerIndex]}`, exact: true }).click()
@@ -178,6 +182,27 @@ try {
   assert.equal(await b.locator('.file-message-card').filter({ hasText: name }).count(), 1)
   assert.deepEqual(errors, [])
   console.log('PASS older file pagination merges with messages without duplicate cards or browser errors')
+  // Reload directly on Files so that the global history starts with only its first 50 records.
+  await b.goto(origin + '/#files')
+  await b.reload()
+  await b.locator('.files-table tbody tr').first().waitFor()
+  await b.getByLabel('Tìm tệp hoặc người liên hệ').fill('older-page-0.txt')
+  await b.locator('.files-table').getByText('older-page-0.txt', { exact: true }).waitFor()
+  assert.equal(await b.locator('.files-table tbody tr').count(), 1)
+  await b.getByLabel('Tìm tệp hoặc người liên hệ').fill('older-page-')
+  await b.getByLabel('Lọc theo trạng thái').selectOption('cancelled')
+  await b.waitForFunction(() => document.querySelectorAll('.files-table tbody tr').length === 51)
+  await b.getByRole('button', { name: /^Đã nhận/ }).click()
+  assert.equal(await b.locator('.files-table tbody tr').count(), 0)
+  await b.getByRole('button', { name: 'Xóa lọc' }).click()
+  await b.setViewportSize({ width: 390, height: 844 })
+  await b.locator('.files-detail-btn').first().click()
+  await b.getByRole('dialog').waitFor()
+  await b.keyboard.press('Escape')
+  await b.getByRole('dialog').waitFor({ state: 'hidden' })
+  assert.ok(await b.locator('.files-table-wrap').evaluate(node => node.scrollWidth <= node.clientWidth))
+  assert.deepEqual(errors, [])
+  console.log('PASS search across 51 cancelled files, completion filter and mobile details')
 } catch (error) {
   for (const page of browser?.contexts().flatMap(context => context.pages()) || []) {
     console.error('File card state:', await page.locator('.file-message-card').allTextContents().catch(() => []))

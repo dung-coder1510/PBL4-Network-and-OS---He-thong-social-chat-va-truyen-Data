@@ -4,9 +4,28 @@ import { describeTransferMethod, estimateRemainingMs, fileCategory, formatDurati
 import { formatDocumentTitle, NOTIFICATION_SETTINGS_KEY, readNotificationSettings, shouldNotifyIncomingMessage, sumUnreadCounts, truncatePreview } from '../frontend/src/utils/notificationState.js'
 import { formatUserError } from '../frontend/src/utils/errorMessage.js'
 import { latestConversationActivity, sortConversations, upsertConversationFile } from '../frontend/src/utils/chatState.js'
+import { fileHistory, visibleTransfer } from '../frontend/src/utils/fileHistory.js'
 
 const message = { id: '1', senderId: 1, clientMessageId: 'm1', createdAt: '2026-10-28T01:00:00Z' }
 const file = { id: '1', conversationId: '10', senderId: 1, fileName: 'report.docx', createdAt: '2026-10-28T01:01:00Z' }
+const interrupted = { ...file, status: 'transferring', localFailure: true, error: 'Disk full' }
+const entries = [
+  interrupted,
+  { ...file, id: '2', status: 'cancelled' },
+  { ...file, id: '3', status: 'completed' },
+  { ...file, id: '4', senderId: 2, status: 'completed' },
+  { ...file, id: '5', senderId: 2, status: 'offered' },
+  { ...file, id: '6', senderId: 2, status: 'transferring', savedLocally: true },
+].map(visibleTransfer)
+const peers = new Map([['10', { peer: { username: 'duy', displayName: 'Hoàng Duy' } }]])
+const history = filter => fileHistory(entries, 1, peers, { category: 'all', query: '@DUY', filter })
+assert.equal(interrupted.status, 'transferring')
+assert.deepEqual(history('all').counts, { all: 6, received: 1, sent: 1, active: 2 })
+assert.deepEqual(history('all').rows.map(item => item.id), ['5', '6', '1', '2', '3', '4'])
+assert.equal(history('failed').rows[0].error, 'Disk full')
+assert.equal(history('received').rows[0].id, '4')
+assert.equal(history('sent').rows[0].id, '3')
+assert.equal(visibleTransfer({ ...interrupted, status: 'completed' }).error, null)
 const laterMessage = { ...message, id: '2', clientMessageId: 'm2', createdAt: '2026-10-28T01:02:00Z' }
 const events = chatTimeline([laterMessage, message], [file])
 assert.deepEqual(events.map(event => event.kind), ['text', 'file', 'text'])

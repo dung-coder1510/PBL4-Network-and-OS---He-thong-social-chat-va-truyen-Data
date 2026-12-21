@@ -15,15 +15,22 @@ const root = fileURLToPath(new URL('../frontend', import.meta.url))
 const fixture = `
 import React from 'react'
 import { createRoot } from 'react-dom/client'
+import '/src/index.css'
+import '/src/styles/app.css'
 import ChatPage from '/src/pages/ChatPage.jsx'
 import { ChatRealtimeContext } from '/src/realtime/chatRealtimeContext.js'
 import { FileTransferContext } from '/src/realtime/fileTransferContext.js'
 window.fileLoads = []
 window.syncChat = () => {}
+window.readIds = []
 const realtime = {
-  connection: { state: 'Connected', on() {}, off() {}, invoke: async () => ({}) },
+  connection: { state: 'Connected', on() {}, off() {}, async invoke(name, payload) {
+    if (name === 'ReadMessage') window.readIds.push(payload.messageId)
+    return { ...payload, readAt: new Date().toISOString() }
+  } },
   connectionState: 'connected', textStates: {},
-  subscribeMessages: () => () => {},
+  subscribeMessages: callback => { window.receiveChat = callback; return () => {} },
+  subscribeTyping: callback => { window.receiveTyping = callback; return () => {} },
   subscribeSync: callback => { window.syncChat = callback; return () => {} },
   ensureTextSession: async () => {},
 }
@@ -47,7 +54,7 @@ const server = await createServer({
       server.middlewares.use('/selection-test', async (_req, res, next) => {
         try {
           const html = await server.transformIndexHtml('/selection-test',
-            '<div id="root"></div><script type="module" src="/selection-fixture.js"></script>')
+            '<div style="height:100vh" id="root"></div><script type="module" src="/selection-fixture.js"></script>')
           res.setHeader('Content-Type', 'text/html')
           res.end(html)
         } catch (error) { next(error) }
@@ -147,6 +154,35 @@ try {
   assert.deepEqual(counts, { details: beforeSync.details + 1, messages: beforeSync.messages + 1 })
   assert.deepEqual(errors, [])
   console.log('PASS synchronization still reloads detail/messages/files; no browser errors')
+  await select('10').click()
+  await page.locator('textarea').waitFor()
+  assert.equal(await page.locator('textarea').inputValue(), 'Bản nháp cần giữ')
+  await page.evaluate(() => {
+    window.deliver = (id, readAt) => window.receiveChat({
+      id: String(id), clientMessageId: 'msg-' + id, senderId: 2, conversationId: '10',
+      content: 'Message ' + id, createdAt: new Date(Date.UTC(2026, 2, 1, 0, id)).toISOString(), readAt,
+    })
+    for (let i = 101; i <= 140; i++) window.deliver(i, new Date().toISOString())
+  })
+  const log = page.getByRole('log')
+  await log.getByText('Message 140', { exact: true }).waitFor()
+  await log.evaluate(node => { node.scrollTop = 80 })
+  await page.waitForFunction(() => document.querySelector('.messages').scrollTop === 80)
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+    window.deliver(141, null)
+    resolve()
+  }))))
+  const jump = page.getByRole('button', { name: 'Tin nhắn mới', exact: true })
+  await jump.waitFor({ timeout: 3000 })
+  assert.equal(await log.evaluate(node => node.scrollTop), 80)
+  assert.deepEqual(await page.evaluate(() => window.readIds), [])
+  await page.getByRole('button', { name: /^Chưa đọc/ }).click()
+  assert.equal(await page.locator('.conv-item').count(), 1)
+  await jump.click()
+  await page.waitForFunction(() => window.readIds.includes('141'))
+  assert.ok(await log.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop < 2))
+  assert.deepEqual(errors, [])
+  console.log('PASS draft per peer, unread filter, reading position and deferred read receipt')
 } finally {
   releaseInitial()
   await browser?.close()

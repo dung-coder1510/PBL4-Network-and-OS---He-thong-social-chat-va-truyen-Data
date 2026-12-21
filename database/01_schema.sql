@@ -37,6 +37,9 @@ CREATE TABLE dbo.Users
         CONSTRAINT DF_Users_Role DEFAULT 'User',
     CreatedAt DATETIME2(3) NOT NULL CONSTRAINT DF_Users_CreatedAt DEFAULT SYSUTCDATETIME(),
     LastSeenAt DATETIME2(3) NULL,
+    LastLoginAt DATETIME2(3) NULL,
+    FailedLoginCount INT NOT NULL CONSTRAINT DF_Users_FailedLoginCount DEFAULT 0,
+    LastFailedLoginAt DATETIME2(3) NULL,
     IsDisabled BIT NOT NULL CONSTRAINT DF_Users_IsDisabled DEFAULT 0,
     SessionVersion INT NOT NULL CONSTRAINT DF_Users_SessionVersion DEFAULT 0,
     RowVersion ROWVERSION NOT NULL,
@@ -123,6 +126,10 @@ CREATE TABLE dbo.FileTransfers
     CreatedAt DATETIME2(3) NOT NULL CONSTRAINT DF_FileTransfers_CreatedAt DEFAULT SYSUTCDATETIME(),
     AcceptedAt DATETIME2(3) NULL,
     FinishedAt DATETIME2(3) NULL,
+    Transport VARCHAR(16) NULL,
+    Protocol VARCHAR(24) NULL,
+    FailureCode VARCHAR(64) NULL,
+    RelayBytes BIGINT NULL,
     RowVersion ROWVERSION NOT NULL,
     CONSTRAINT FK_FileTransfers_Conversation FOREIGN KEY (ConversationId)
         REFERENCES dbo.DirectConversations(Id),
@@ -153,6 +160,8 @@ CREATE INDEX IX_FileTransfers_History
     ON dbo.FileTransfers(ConversationId, CreatedAt DESC, Id DESC) INCLUDE (SenderId, Status);
 CREATE INDEX IX_FileTransfers_Open ON dbo.FileTransfers(CreatedAt, Id)
     INCLUDE (Status, AcceptedAt, FinishedAt) WHERE FinishedAt IS NULL;
+CREATE INDEX IX_FileTransfers_CreatedAt_Stats ON dbo.FileTransfers(CreatedAt DESC)
+    INCLUDE (Status, Transport, FileSizeBytes, RelayBytes, FailureCode);
 
 CREATE TABLE dbo.Calls
 (
@@ -194,11 +203,12 @@ CREATE TABLE dbo.AdminAuditLogs
     Id BIGINT IDENTITY(1,1) NOT NULL CONSTRAINT PK_AdminAuditLogs PRIMARY KEY,
     RequestId UNIQUEIDENTIFIER NOT NULL,
     AdminUserId INT NOT NULL,
-    TargetUserId INT NOT NULL,
-    Action VARCHAR(20) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    TargetUserId INT NULL,
+    Action VARCHAR(32) COLLATE Latin1_General_100_BIN2 NOT NULL,
     OldIsDisabled BIT NOT NULL,
     NewIsDisabled BIT NOT NULL,
     Reason NVARCHAR(500) NOT NULL,
+    Detail NVARCHAR(500) NULL,
     CreatedAt DATETIME2(3) NOT NULL
         CONSTRAINT DF_AdminAuditLogs_CreatedAt DEFAULT SYSUTCDATETIME(),
     CONSTRAINT FK_AdminAuditLogs_AdminUser FOREIGN KEY (AdminUserId)
@@ -206,13 +216,14 @@ CREATE TABLE dbo.AdminAuditLogs
     CONSTRAINT FK_AdminAuditLogs_TargetUser FOREIGN KEY (TargetUserId)
         REFERENCES dbo.Users(Id) ON DELETE NO ACTION,
     CONSTRAINT UQ_AdminAuditLogs_Request UNIQUE (AdminUserId, RequestId),
-    CONSTRAINT CK_AdminAuditLogs_NoSelf CHECK (AdminUserId <> TargetUserId),
+    CONSTRAINT CK_AdminAuditLogs_NoSelf CHECK (TargetUserId IS NULL OR AdminUserId <> TargetUserId),
     CONSTRAINT CK_AdminAuditLogs_Action CHECK
-        (Action IN ('DisableUser', 'EnableUser')
+        (Action IN ('DisableUser', 'EnableUser', 'ResetPassword', 'RevokeSessions', 'ChangeRole', 'CancelTransfer', 'UpdateSettings')
          AND DATALENGTH(Action) = DATALENGTH(RTRIM(Action))),
     CONSTRAINT CK_AdminAuditLogs_StateChange CHECK
         ((Action = 'DisableUser' AND OldIsDisabled = 0 AND NewIsDisabled = 1)
-         OR (Action = 'EnableUser' AND OldIsDisabled = 1 AND NewIsDisabled = 0)),
+         OR (Action = 'EnableUser' AND OldIsDisabled = 1 AND NewIsDisabled = 0)
+         OR (Action NOT IN ('DisableUser', 'EnableUser'))),
     CONSTRAINT CK_AdminAuditLogs_Reason CHECK
         (LEN(LTRIM(RTRIM(REPLACE(REPLACE(REPLACE(REPLACE(
             Reason, NCHAR(9), N''), NCHAR(10), N''), NCHAR(13), N''), NCHAR(160), N'')))) > 0)
@@ -223,6 +234,18 @@ CREATE INDEX IX_AdminAuditLogs_TargetHistory
 CREATE INDEX IX_AdminAuditLogs_Recent
     ON dbo.AdminAuditLogs(CreatedAt DESC, Id DESC)
     INCLUDE (AdminUserId, TargetUserId, Action);
+
+CREATE TABLE dbo.SystemSettings
+(
+    SettingKey VARCHAR(64) COLLATE Latin1_General_100_BIN2 NOT NULL CONSTRAINT PK_SystemSettings PRIMARY KEY,
+    SettingValue NVARCHAR(200) NOT NULL,
+    UpdatedAt DATETIME2(3) NOT NULL CONSTRAINT DF_SystemSettings_UpdatedAt DEFAULT SYSUTCDATETIME(),
+    UpdatedByUserId INT NULL CONSTRAINT FK_SystemSettings_UpdatedBy FOREIGN KEY REFERENCES dbo.Users(Id)
+);
+INSERT INTO dbo.SystemSettings (SettingKey, SettingValue) VALUES
+    ('AllowRegistration', N'true'),
+    ('AllowHttpsRelay', N'true'),
+    ('MaxLiveRelays', N'16');
 
 -- Dynamic batches keep CREATE TRIGGER first in its batch while preserving one
 -- transaction for the whole installation, even when a trigger cannot compile.

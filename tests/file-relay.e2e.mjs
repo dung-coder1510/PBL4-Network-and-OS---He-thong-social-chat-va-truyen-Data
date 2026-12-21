@@ -32,10 +32,6 @@ function instrument() {
     }
   }
   const nativeTimer = window.setTimeout
-  window.setTimeout = (callback, delay, ...args) => {
-    if (delay > 1_700_000 && delay <= 1_800_000) window.__expireLogin = callback
-    return nativeTimer(callback, delay, ...args)
-  }
   const write = FileSystemWritableFileStream.prototype.write
   FileSystemWritableFileStream.prototype.write = async function (...args) {
     while (window.__holdWriter) await new Promise(resolve => nativeTimer(resolve, 20))
@@ -71,6 +67,7 @@ const completed = (page, fileName) =>
   card(page, fileName).locator(':scope[data-status="completed"][data-transport="https"]').waitFor({ timeout: 150000 })
 
 async function chooseRelayFile(page, file) {
+  await page.getByRole('button', { name: 'Đính kèm tệp', exact: true }).click()
   const chooser = page.waitForEvent('filechooser')
   await page.getByRole('button', { name: 'Gửi qua máy chủ', exact: true }).click()
   await (await chooser).setFiles(file)
@@ -193,7 +190,14 @@ try {
     throw new Error('Relay did not start. Sender: ' + details[0] + ' Receiver: ' + details[1], { cause: error })
   }
   await waitFor(() => incoming.getByRole('button', { name: 'Hủy', exact: true }).isEnabled(), Boolean)
-  await b.evaluate(() => window.__expireLogin())
+  // Simulate an expired session on focus without depending on the token lifetime.
+  const unauthorized = route => route.fulfill({ status: 401, json: { title: 'Session expired' } })
+  await b.route('**/api/v1/users/me', unauthorized, { times: 1 })
+  await b.route('**/api/v1/sessions/refresh', unauthorized, { times: 1 })
+  const refreshRejected = b.waitForResponse(response =>
+    response.url().endsWith('/api/v1/sessions/refresh') && response.status() === 401)
+  await b.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await refreshRejected
   await incoming.waitFor()
   await b.evaluate(() => { window.__holdWriter = false })
   await completed(a, name)

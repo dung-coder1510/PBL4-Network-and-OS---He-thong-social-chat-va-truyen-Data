@@ -10,13 +10,14 @@ using PBL4.Contracts;
 using PBL4.Data;
 using PBL4.Models;
 using PBL4.Realtime;
+using PBL4.Services;
 
 namespace PBL4.Controllers;
 
 [ApiController]
 [Route("api/v1/users")]
 public sealed class UsersController(AppDbContext db, PasswordService passwords,
-    PresenceTracker presence) : ControllerBase
+    PresenceTracker presence, SystemSettingsService settings) : ControllerBase
 {
     /// <summary>Tìm tối đa 20 người đang hoạt động; bỏ qua chính mình. Không trả toàn bộ danh bạ khi query rỗng.</summary>
     [HttpGet, Authorize]
@@ -46,6 +47,11 @@ public sealed class UsersController(AppDbContext db, PasswordService passwords,
     [RequestSizeLimit(8192)]
     public async Task<ActionResult<CurrentUserDto>> Register(RegisterUserDto request, CancellationToken ct)
     {
+        if (!(await settings.GetAsync(ct)).AllowRegistration)
+        {
+            return Problem(statusCode: 403, title: "Đăng ký tài khoản mới hiện đang tạm đóng.",
+                extensions: new Dictionary<string, object?> { ["code"] = "REGISTRATION_DISABLED" });
+        }
         var username = request.Username.ToLowerInvariant();
         if (await db.Users.AnyAsync(u => u.Username == username, ct)) return DuplicateUsername();
 

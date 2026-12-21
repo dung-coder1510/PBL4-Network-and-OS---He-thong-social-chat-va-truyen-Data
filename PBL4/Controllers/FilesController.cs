@@ -12,7 +12,7 @@ namespace PBL4.Controllers;
 [ApiController, Authorize]
 [Route("api/v1/files")]
 public sealed class FilesController(FileTransferService files, IConfiguration configuration,
-    AppDbContext db) : ControllerBase
+    AppDbContext db, SystemSettingsService settings) : ControllerBase
 {
     [HttpGet]
     public async Task<ActionResult<FilePageDto>> List([FromQuery] long? beforeId)
@@ -25,6 +25,7 @@ public sealed class FilesController(FileTransferService files, IConfiguration co
     public async Task<IActionResult> Configuration(CancellationToken ct)
     {
         var supportsDeferred = await FileTransferService.SupportsDeferredHashAsync(db, ct);
+        var runtimeSettings = await settings.GetAsync(ct);
         return Ok(new
         {
             maximumFileBytes = FileTransferService.MaximumFileBytes,
@@ -36,8 +37,8 @@ public sealed class FilesController(FileTransferService files, IConfiguration co
             defaultParallelFileConnections = 2,
             v7MaxChunkBytes = 65536,
             v7BlockBytes = 1048576,
-            supportsHttpFileRelay = true,
-            supportsMultipartHttpRelay = true,
+            supportsHttpFileRelay = runtimeSettings.AllowHttpsRelay,
+            supportsMultipartHttpRelay = runtimeSettings.AllowHttpsRelay,
             relayPartBytes = FileRelayPartStore.DefaultPartBytes,
             defaultRelayConnections = 4,
             supportsDeferredRelayHash = supportsDeferred,

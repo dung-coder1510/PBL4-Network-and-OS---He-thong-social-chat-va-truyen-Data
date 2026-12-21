@@ -68,6 +68,11 @@ public static class AuthSetup
                 }));
             options.OnRejected = async (context, ct) =>
             {
+                var uid = int.TryParse(context.HttpContext.User.FindFirst("sub")?.Value, out var parsed)
+                    ? (int?)parsed : null;
+                var source = context.HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+                context.HttpContext.RequestServices.GetService<PBL4.Services.MonitoringService>()
+                    ?.RecordRateLimit(uid, source, context.HttpContext.Request.Path.Value ?? "/");
                 context.HttpContext.Response.Headers.RetryAfter = "60";
                 await Results.Problem(statusCode: 429, title: "Bạn thử quá nhiều lần. Vui lòng chờ một phút.",
                     extensions: new Dictionary<string, object?> { ["code"] = "RATE_LIMITED" })

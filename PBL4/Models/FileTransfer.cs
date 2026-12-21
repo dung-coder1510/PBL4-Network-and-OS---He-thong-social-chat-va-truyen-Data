@@ -34,6 +34,17 @@ namespace PBL4.Models
         public DateTime? AcceptedAt { get; set; } //[cite: 7]
         public DateTime? FinishedAt { get; set; } //[cite: 7]
 
+        [StringLength(16)]
+        public string? Transport { get; set; }
+
+        [StringLength(24)]
+        public string? Protocol { get; set; }
+
+        [StringLength(64)]
+        public string? FailureCode { get; set; }
+
+        public long? RelayBytes { get; set; }
+
         [Timestamp]
         public byte[] RowVersion { get; set; } = null!; //[cite: 7]
     }

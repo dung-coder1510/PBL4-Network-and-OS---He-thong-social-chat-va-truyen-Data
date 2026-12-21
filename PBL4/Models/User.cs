@@ -43,6 +43,12 @@ namespace PBL4.Models
 
         public DateTime? LastSeenAt { get; set; } //[cite: 4]
 
+        public DateTime? LastLoginAt { get; set; }
+
+        public int FailedLoginCount { get; set; }
+
+        public DateTime? LastFailedLoginAt { get; set; }
+
         [Timestamp]
         public byte[] RowVersion { get; set; } = null!; //[cite: 4]
 

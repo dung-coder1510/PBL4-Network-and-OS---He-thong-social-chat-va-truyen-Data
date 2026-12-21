@@ -9,8 +9,23 @@ using PBL4.Realtime;
 
 namespace PBL4.Services;
 
+public sealed record TransferMemorySnapshot(
+    long HttpsCurrentBytes,
+    long HttpsPeakBytes,
+    long HttpsMultipartBytes,
+    int HttpsMultipartParts,
+    long HttpsMultipartCapBytes,
+    long HttpsStreamAllocatedBytes,
+    long HttpsStreamInFlightBytes,
+    int HttpsActiveSessions,
+    int HttpsTransferringSessions,
+    int MaxLiveRelays,
+    int WebRtcDirectSessions,
+    int WebRtcTurnSessions);
+
 public sealed partial class FileTransferService(IServiceScopeFactory scopes,
-    IHubContext<ChatHub, IChatClient> hub, PresenceTracker presence, MonitoringService monitoring)
+    IHubContext<ChatHub, IChatClient> hub, PresenceTracker presence, MonitoringService monitoring,
+    SystemSettingsService? settings = null)
 {
     public const long MaximumFileBytes = 10L * 1024 * 1024 * 1024;
     public const long LegacyMaximumFileBytes = 100L * 1024 * 1024;
@@ -22,13 +37,33 @@ public sealed partial class FileTransferService(IServiceScopeFactory scopes,
     private const string ParallelConnectionsProtocol = "file-v6";
     private const string HighSpeedProtocol = "file-v7";
 
+    private int EffectiveMaxLiveRelays => settings?.Current.MaxLiveRelays ?? MaximumLiveRelays;
+    private bool IsHttpsRelayEnabled => settings?.Current.AllowHttpsRelay ?? true;
+
     private static bool IsDeferredCapableProtocol(string protocol) => protocol is
         DeferredHashProtocol or MultichannelProtocol or ParallelConnectionsProtocol or HighSpeedProtocol;
 
     private static bool IsLargeCapableProtocol(string protocol) => protocol is
         "file-v3" or DeferredHashProtocol or MultichannelProtocol or ParallelConnectionsProtocol or HighSpeedProtocol;
+
+    private static string FormatWebRtcProtocol(string protocol, int connections, int channels) =>
+        $"{protocol}:{Math.Max(1, connections)}c/{Math.Max(1, channels)}s";
+
+    private static string FormatRelayProtocol(bool multipart, int connections) =>
+        $"{(multipart ? "https-multipart" : "https-stream")}:{Math.Max(1, connections)}c";
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly Dictionary<long, EndpointPair> active = [];
+    private long peakHttpsTransferBytes;
+
+    private void RecordHttpsTransferPeak(long currentBytes)
+    {
+        long existing;
+        while (currentBytes > (existing = Interlocked.Read(ref peakHttpsTransferBytes)))
+        {
+            if (Interlocked.CompareExchange(ref peakHttpsTransferBytes, currentBytes, existing) == existing)
+                break;
+        }
+    }
 
     private sealed class EndpointPair(int senderId, int receiverId, string senderConnection)
     {
@@ -53,6 +88,7 @@ public sealed partial class FileTransferService(IServiceScopeFactory scopes,
         public long Size { get; set; }
         public long SenderBytes { get; set; }
         public long ReceiverBytes { get; set; }
+        public string? ReportedTransport { get; set; }
     }
 
     private sealed class ConnectionSignals
@@ -75,6 +111,8 @@ public sealed partial class FileTransferService(IServiceScopeFactory scopes,
     private async Task<FileTransferDto> CreateOfferAsync(int userId, string connectionId, OfferFileDto request,
         string? sessionId, bool relay)
     {
+        if (relay && !IsHttpsRelayEnabled)
+            throw new FileRelayException(403, "HTTPS Relay hiện đang tạm tắt bởi quản trị viên.");
         if (!long.TryParse(request.ConversationId, NumberStyles.None, CultureInfo.InvariantCulture,
                 out var conversationId) || conversationId <= 0 || request.ClientTransferId == Guid.Empty ||
             request.FileSizeBytes is < 0 or > MaximumFileBytes ||
@@ -141,11 +179,17 @@ public sealed partial class FileTransferService(IServiceScopeFactory scopes,
                 throw new HubException("Tối đa 2 phiên truyền đang chờ hoặc đang chạy mỗi tài khoản.");
             if (deferredHash && !await SupportsDeferredHashAsync(db))
                 throw new HubException("Database chưa hỗ trợ chốt SHA-256 trong lúc truyền. Vui lòng tải lại trang.");
+            var offerConnections = protocols[0] is ParallelConnectionsProtocol or HighSpeedProtocol
+                ? request.RequestedChannelCount : 1;
             var transfer = new FileTransfer
             {
                 ConversationId = conversationId, ClientTransferId = request.ClientTransferId,
                 SenderId = userId, FileName = request.FileName, FileSizeBytes = request.FileSizeBytes,
-                Sha256 = hash, CreatedAt = DateTime.UtcNow
+                Sha256 = hash, CreatedAt = DateTime.UtcNow,
+                Transport = relay ? "https" : "webrtc",
+                Protocol = relay
+                    ? FormatRelayProtocol(multipartRelay, multipartRelay ? request.RelayConnectionCount : 1)
+                    : FormatWebRtcProtocol(protocols[0], offerConnections, request.RequestedChannelCount)
             };
             db.FileTransfers.Add(transfer);
             await db.SaveChangesAsync();
@@ -224,9 +268,11 @@ public sealed partial class FileTransferService(IServiceScopeFactory scopes,
                     endpoints.Deadline = DateTime.UtcNow.AddSeconds(60);
                     transfer.AcceptedAt = DateTime.UtcNow;
                     transfer.Status = "accepted";
+                    transfer.Protocol = FormatWebRtcProtocol(protocol, endpoints.Signals.Length, request.ChannelCount);
                     break;
                 case "reject" when receiver && transfer.Status == "offered":
                     transfer.Status = "rejected";
+                    transfer.FailureCode = "USER_REJECTED";
                     break;
                 case "begin" when sender && transfer.Status == "accepted" &&
                     (endpoints.Signals.All(signals => signals.Answered) ||
@@ -256,6 +302,7 @@ public sealed partial class FileTransferService(IServiceScopeFactory scopes,
                     break;
                 case "cancel" when sender || receiver:
                     transfer.Status = "cancelled";
+                    transfer.FailureCode = "USER_CANCELLED";
                     break;
                 case "fail" when sender || receiver:
                     // Chỉ lưu mã thuộc allowlist, không lưu thông báo lỗi tùy ý từ client.
@@ -264,6 +311,7 @@ public sealed partial class FileTransferService(IServiceScopeFactory scopes,
                         ? request.FailureCode : "UNKNOWN";
                     monitoring.File(request.TransferId, sender ? "client-A" : "client-B", "failure-report", reason: reason);
                     transfer.Status = "failed";
+                    transfer.FailureCode = reason;
                     break;
                 default: throw new HubException("Thao tác không phù hợp trạng thái phiên truyền.");
             }
@@ -283,8 +331,10 @@ public sealed partial class FileTransferService(IServiceScopeFactory scopes,
         var id = ParseId(report.TransferId);
         if (report.Stage is not ("channel-open" or "transferring" or "verifying" or "failed") ||
             report.Bytes < 0 || report.Bytes > MaximumFileBytes ||
-            report.Reason is not (null or "UNKNOWN" or "HASH_MISMATCH" or "WEBRTC_FAILED" or "TRANSFER_TIMEOUT" or "INVALID_CHUNK"))
+            report.Reason is not (null or "UNKNOWN" or "HASH_MISMATCH" or "WEBRTC_FAILED" or "TRANSFER_TIMEOUT" or "INVALID_CHUNK") ||
+            report.Route is not (null or "direct" or "turn"))
             throw new HubException("Báo cáo không hợp lệ.");
+        string? transportToPersist = null;
         await gate.WaitAsync();
         try
         {
@@ -292,6 +342,15 @@ public sealed partial class FileTransferService(IServiceScopeFactory scopes,
             var sender = pair.SenderId == userId && pair.Sender == connectionId;
             var receiver = pair.ReceiverId == userId && pair.Receiver == connectionId;
             if (!sender && !receiver) throw new HubException("Báo cáo thuộc tab khác.");
+            if (report.Route is "direct" or "turn")
+            {
+                var nextRoute = report.Route == "turn" ? "webrtc-turn" : "webrtc-direct";
+                if (pair.ReportedTransport != nextRoute)
+                {
+                    pair.ReportedTransport = nextRoute;
+                    transportToPersist = nextRoute;
+                }
+            }
             var now = DateTime.UtcNow;
             var previousBytes = sender ? pair.SenderBytes : pair.ReceiverBytes;
             if (pair.Deadline <= now || report.Bytes > pair.Size ||
@@ -313,6 +372,13 @@ public sealed partial class FileTransferService(IServiceScopeFactory scopes,
             monitoring.File(report.TransferId, sender ? "client-A" : "client-B", report.Stage, report.Bytes, report.Reason);
         }
         finally { gate.Release(); }
+        if (transportToPersist is not null)
+        {
+            using var scope = scopes.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.FileTransfers.Where(item => item.Id == id)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(t => t.Transport, transportToPersist));
+        }
     }
 
     public async Task SignalAsync(int userId, string connectionId, FileSignalDto signal)
@@ -401,7 +467,11 @@ public sealed partial class FileTransferService(IServiceScopeFactory scopes,
                 {
                     if (!relay.IsIdle && !disabled.Contains(endpoints.SenderId) && !disabled.Contains(endpoints.ReceiverId))
                         continue;
-                    await FinishRelayAsync(db, transfer, endpoints, transfer.Status == "offered" ? "expired" : "failed");
+                    var relayStatus = transfer.Status == "offered" ? "expired" : "failed";
+                    var relayFailure = disabled.Contains(endpoints.SenderId) || disabled.Contains(endpoints.ReceiverId)
+                        ? "ACCOUNT_DISABLED"
+                        : transfer.Status == "offered" ? "RELAY_EXPIRED" : "RELAY_IDLE_TIMEOUT";
+                    await FinishRelayAsync(db, transfer, endpoints, relayStatus, relayFailure);
                     continue;
                 }
                 var connected = presence.GetValidConnectionIds([transfer.SenderId, receiverId]);
@@ -417,12 +487,135 @@ public sealed partial class FileTransferService(IServiceScopeFactory scopes,
                     : "ENDPOINT_DISCONNECTED";
                 monitoring.File(transfer.Id.ToString(CultureInfo.InvariantCulture), "backend", "failure-report", reason: failureReason);
                 transfer.Status = transfer.Status == "offered" ? "expired" : "failed";
+                transfer.FailureCode = failureReason;
                 transfer.FinishedAt = DateTime.UtcNow;
                 await db.SaveChangesAsync();
                 active.Remove(transfer.Id);
                 await PublishAsync(transfer, endpoints ??
                     new EndpointPair(transfer.SenderId, receiverId, ""));
             }
+        }
+        finally { gate.Release(); }
+    }
+
+    public async Task<(int ActiveTransfers, int ActiveRelays, Dictionary<long, string> ActiveTransports)> GetRuntimeStatusAsync(
+        CancellationToken ct = default)
+    {
+        await gate.WaitAsync(ct);
+        try
+        {
+            var activeRelays = active.Values.Count(pair => pair.Relay is not null);
+            var transports = active.ToDictionary(
+                pair => pair.Key,
+                pair => pair.Value.Relay is not null ? "https" : (pair.Value.ReportedTransport ?? "webrtc"));
+            return (active.Count, activeRelays, transports);
+        }
+        finally { gate.Release(); }
+    }
+
+    public async Task<TransferMemorySnapshot> GetTransferMemorySnapshotAsync(CancellationToken ct = default)
+    {
+        await gate.WaitAsync(ct);
+        try
+        {
+            long httpsStreamAllocatedBytes = 0;
+            long httpsStreamInFlightBytes = 0;
+            int httpsActiveSessions = 0;
+            int httpsTransferringSessions = 0;
+            int webRtcDirectSessions = 0;
+            int webRtcTurnSessions = 0;
+
+            foreach (var pair in active.Values)
+            {
+                if (pair.Relay is { } relay)
+                {
+                    httpsActiveSessions++;
+                    if (relay.IsTransferring) httpsTransferringSessions++;
+                    if (!relay.IsMultipart && relay.Started.Task.IsCompletedSuccessfully)
+                    {
+                        var pipe = relay.Started.Task.Result.Pipe;
+                        httpsStreamAllocatedBytes += pipe.AllocatedBytes;
+                        httpsStreamInFlightBytes += pipe.InFlightBytes;
+                    }
+                }
+                else if (string.Equals(pair.ReportedTransport, "webrtc-turn", StringComparison.OrdinalIgnoreCase))
+                {
+                    webRtcTurnSessions++;
+                }
+                else
+                {
+                    webRtcDirectSessions++;
+                }
+            }
+
+            var httpsMultipartBytes = FileRelayPartStore.GlobalBufferedBytes;
+            var httpsMultipartParts = FileRelayPartStore.GlobalBufferedParts;
+            var httpsCurrentBytes = httpsMultipartBytes + httpsStreamAllocatedBytes;
+            RecordHttpsTransferPeak(httpsCurrentBytes);
+            var httpsPeakBytes = Math.Max(
+                Interlocked.Read(ref peakHttpsTransferBytes),
+                FileRelayPartStore.GlobalPeakBufferedBytes);
+
+            return new TransferMemorySnapshot(
+                httpsCurrentBytes,
+                httpsPeakBytes,
+                httpsMultipartBytes,
+                httpsMultipartParts,
+                FileRelayPartStore.GlobalMaxBufferBytes,
+                httpsStreamAllocatedBytes,
+                httpsStreamInFlightBytes,
+                httpsActiveSessions,
+                httpsTransferringSessions,
+                EffectiveMaxLiveRelays,
+                webRtcDirectSessions,
+                webRtcTurnSessions);
+        }
+        finally { gate.Release(); }
+    }
+
+    public async Task<FileTransferDto> AdminCancelAsync(long id, int actorId = 0, string? reason = null,
+        CancellationToken ct = default)
+    {
+        await gate.WaitAsync(ct);
+        try
+        {
+            using var scope = scopes.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var transfer = await db.FileTransfers.Include(item => item.Conversation)
+                .SingleOrDefaultAsync(item => item.Id == id, ct)
+                ?? throw new AdminException(404, "TRANSFER_NOT_FOUND", "Không tìm thấy phiên truyền.");
+            if (transfer.Status is not ("offered" or "accepted" or "transferring"))
+                throw new AdminException(409, "TRANSFER_FINISHED", "Phiên truyền đã kết thúc.");
+
+            var receiverId = transfer.Conversation.UserAID == transfer.SenderId
+                ? transfer.Conversation.UserBID : transfer.Conversation.UserAID;
+            if (actorId > 0)
+            {
+                int? auditTargetId = transfer.SenderId != actorId ? transfer.SenderId
+                    : receiverId != actorId ? receiverId : null;
+                db.AdminAuditLogs.Add(new AdminAuditLog
+                {
+                    RequestId = Guid.NewGuid(),
+                    AdminUserId = actorId,
+                    TargetUserId = auditTargetId,
+                    Action = "CancelTransfer",
+                    OldIsDisabled = false,
+                    NewIsDisabled = false,
+                    Reason = string.IsNullOrWhiteSpace(reason) ? "Hủy phiên truyền tệp từ trang quản trị." : reason.Trim(),
+                    Detail = $"Phiên #{transfer.Id} ({transfer.FileName})",
+                    CreatedAt = DateTime.UtcNow
+                });
+            }
+
+            if (active.TryGetValue(id, out var endpoints) && endpoints.Relay is not null)
+                return await FinishRelayAsync(db, transfer, endpoints, "cancelled", "ADMIN_CANCELLED");
+
+            transfer.Status = "cancelled";
+            transfer.FailureCode = "ADMIN_CANCELLED";
+            transfer.FinishedAt = DateTime.UtcNow;
+            await db.SaveChangesAsync(ct);
+            active.Remove(id);
+            return await PublishAsync(transfer, endpoints ?? new EndpointPair(transfer.SenderId, receiverId, ""));
         }
         finally { gate.Release(); }
     }
@@ -452,7 +645,10 @@ public sealed partial class FileTransferService(IServiceScopeFactory scopes,
     private async Task<FileTransferDto> PublishAsync(FileTransfer transfer, EndpointPair endpoints)
     {
         var dto = ToDto(transfer, endpoints.ReceiverId, endpoints);
-        monitoring.File(dto.Id, "backend", dto.Status, reason: dto.Status == "failed" ? "UNKNOWN" : null);
+        var eventReason = dto.Status is "failed" or "expired" or "cancelled" or "rejected"
+            ? (transfer.FailureCode ?? (dto.Status == "failed" ? "UNKNOWN" : null))
+            : null;
+        monitoring.File(dto.Id, "backend", dto.Status, reason: eventReason);
         var connections = presence.GetValidConnectionIds([endpoints.SenderId, endpoints.ReceiverId]);
         if (connections.Count > 0) await hub.Clients.Clients(connections).FileChanged(dto);
         return dto;

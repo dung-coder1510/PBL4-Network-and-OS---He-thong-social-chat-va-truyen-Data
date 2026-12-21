@@ -9,6 +9,10 @@ internal sealed class FileRelayPipe
     private readonly byte[] buffer;
     private readonly Channel<int>[] free;
     private readonly Channel<(int Slot, int Length)>[] ready;
+    private long inFlightBytes;
+
+    public int AllocatedBytes => buffer.Length;
+    public long InFlightBytes => Math.Max(0, Interlocked.Read(ref inFlightBytes));
 
     public FileRelayPipe(int channelCount = 1)
     {
@@ -48,7 +52,16 @@ internal sealed class FileRelayPipe
                 else await source.ReadExactlyAsync(block, ct);
                 if (count == 0) throw new EndOfStreamException("Tệp nguồn thiếu dữ liệu.");
                 total -= count;
-                await ready[channel].Writer.WriteAsync((slot, count), ct);
+                Interlocked.Add(ref inFlightBytes, count);
+                try
+                {
+                    await ready[channel].Writer.WriteAsync((slot, count), ct);
+                }
+                catch
+                {
+                    Interlocked.Add(ref inFlightBytes, -count);
+                    throw;
+                }
             }
             ready[channel].Writer.TryComplete();
         }
@@ -75,6 +88,7 @@ internal sealed class FileRelayPipe
                     continue;
                 }
                 var block = await ready[channel].Reader.ReadAsync(ct);
+                Interlocked.Add(ref inFlightBytes, -block.Length);
                 await destination.WriteAsync(buffer.AsMemory(block.Slot * BlockBytes, block.Length), ct);
                 forwarded(block.Length);
                 free[channel].Writer.TryWrite(block.Slot);

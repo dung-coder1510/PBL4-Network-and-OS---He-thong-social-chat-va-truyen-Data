@@ -1,0 +1,49 @@
+.contacts-page .page-header { align-items: center; margin-bottom: 18px; }
+.contacts-page .page-toolbar { gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.contacts-page .page-toolbar .contact-search { width: min(300px, 100%); }
+.contacts-page .contact-list-wrap { overflow: visible; }
+.contacts-page .contact-list-item { gap: 10px; padding: 14px 18px; }
+.contacts-page .contact-list-item:first-child { border-radius: 14px 14px 0 0; }
+.contacts-page .contact-list-item:last-child { border-bottom-left-radius: 14px; border-bottom-right-radius: 14px; }
+.contacts-page .contact-list-item:hover { background: var(--bg); }
+.contacts-page .contact-name { font-size: 14px; }
+.contact-subline { display: flex; align-items: baseline; gap: 2px 9px; flex-wrap: wrap; margin-top: 2px; }
+.contact-subline .contact-uname { overflow-wrap: anywhere; color: var(--text-2); }
+.contact-subline .contact-status-pill { font-size: 12px; }
+.contact-subline .contact-status-pill::before { content: '·'; color: var(--text-3); }
+.contacts-page .contact-actions-col { gap: 6px; }
+.contacts-page .contact-message {
+  min-height: 38px; min-width: 40px; background: var(--accent-soft); color: var(--accent-text);
+  border-color: transparent; box-shadow: none; font-size: 13px; border-radius: 12px;
+}
+.contacts-page .contact-message:hover:not(:disabled) { background: var(--accent); color: white; }
+.contacts-page .contact-dialog { max-width: min(400px, calc(100vw - 28px)); }
+.contact-dialog form { gap: 16px; }
+.contact-dialog h2 { font-size: 17px; }
+.contact-dialog p { color: var(--text-2); font-size: 13px; overflow-wrap: anywhere; }
+.contact-dialog .form-error { color: var(--red); }
+.contacts-page .empty { padding: 45px 14px; }
+@media (max-width: 760px) {
+  .contacts-page .page-toolbar { flex-direction: column-reverse; align-items: stretch; }
+  .contacts-page .page-toolbar .contact-search { width: 100%; }
+  .contacts-page .tabs { display: flex; justify-content: space-between; }
+  .contacts-page .tab { flex: auto; white-space: nowrap; font-size: 12px; padding: 9px 4px; }
+  .contacts-page .tab-count { margin-left: 2px; }
+  .contacts-page .contact-list-item { padding: 12px; gap: 5px; }
+  .contacts-page .contact-info-col { gap: 10px; }
+  .contacts-page .contact-name { white-space: normal; overflow-wrap: anywhere; font-size: 13px; }
+  .contacts-page .contact-actions-col { gap: 1px; }
+  .contact-subline { flex-direction: column; gap: 0; }
+  .contact-subline .contact-status-pill { font-size: 11px; }
+  .contact-subline .contact-status-pill::before { display: none; }
+}
+@media (max-width: 520px) {
+  .contacts-page .contact-message { padding: 8px; width: 40px; height: 40px; }
+  .contacts-page .contact-message span:not(.ico) { display: none; }
+  .contacts-page .contact-message .ico { width: 19px; height: 19px; }
+  .contacts-page .page-header .btn { font-size: 12px; padding-inline: 11px; }
+}
+@media (max-width: 370px) {
+  .contacts-page .tab { font-size: 11px; }
+  .contacts-page .tab-count { display: none; }
+}

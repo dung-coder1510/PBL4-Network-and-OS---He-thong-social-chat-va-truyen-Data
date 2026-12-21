@@ -75,6 +75,10 @@ try {
   const pageB = await contextB.newPage()
   await Promise.all([login(pageA, names[0]), login(pageB, names[1])])
 
+  // ConversationChanged may now refresh B before the first message arrives.
+  // Simulate a stale list until the detail request so the two-message race is deterministic.
+  const staleList = /\/api\/v1\/conversations\?/
+  await pageB.route(staleList, route => route.fulfill({ json: { items: [], nextCursor: null } }))
   await pageA.getByRole('button', { name: 'Cuộc trò chuyện mới' }).first().click()
   await pageA.getByLabel('Tìm người để trò chuyện').fill(names[1])
   const person = pageA.locator('.conversation-person').filter({ hasText: '@' + names[1] })
@@ -114,6 +118,7 @@ try {
   releaseConversationSnapshot()
   await snapshotFulfilled
   await pageB.unroute(conversationDetailPattern)
+  await pageB.unroute(staleList)
 
   const newConversation = pageB.locator('.conv-item').filter({ hasText: displays[0] })
   await newConversation.waitFor({ timeout: 5000 })
@@ -140,7 +145,7 @@ try {
   await pageA.getByRole('log').getByText('B trả lời không cần reload').waitFor({ timeout: 5000 })
   assert.equal(await pageB.getByRole('alert').filter({ hasText: /randomUUID/i }).count(), 0)
 
-  // Bản nháp thuộc conversation đang mở; đổi người nhận phải xóa nó để không gửi nhầm.
+  // Bản nháp chỉ xuất hiện khi quay lại đúng người nhận.
   await pageA.locator('textarea').fill('Bản nháp chỉ dành cho B')
   await pageA.getByRole('button', { name: 'Cuộc trò chuyện mới' }).click()
   await pageA.getByLabel('Tìm người để trò chuyện').fill(names[2])
@@ -153,6 +158,7 @@ try {
     'Switching conversations must not carry the previous recipient draft.')
   await pageA.getByRole('button', { name: `Mở cuộc trò chuyện với ${displays[1]}` }).click()
 
+  assert.equal(await pageA.locator('textarea').inputValue(), 'Bản nháp chỉ dành cho B')
   await pageA.getByRole('button', { name: 'Cài đặt', exact: true }).click()
   await pageA.getByRole('heading', { name: 'Cài đặt' }).waitFor()
   await pageB.locator('textarea').fill('Tin đến khi A đang ở Cài đặt')
@@ -163,6 +169,7 @@ try {
   await pageA.getByRole('button', { name: 'Trò chuyện', exact: true }).click()
   await pageA.getByRole('button', { name: `Mở cuộc trò chuyện với ${displays[1]}` }).click()
   await pageA.getByRole('log').getByText('Tin đến khi A đang ở Cài đặt').waitFor()
+  assert.equal(await pageA.locator('textarea').inputValue(), 'Bản nháp chỉ dành cho B')
 
   const contextC = await browser.newContext()
   const pageC = await contextC.newPage()
@@ -192,11 +199,19 @@ try {
   await contactDialog.getByRole('button', { name: 'Thêm liên hệ', exact: true }).click()
   const contactRow = pageA.locator('.contact-list-item').filter({ hasText: '@' + names[1] })
   await contactRow.getByText('Bạn B', { exact: true }).waitFor()
+  const options = contactRow.getByRole('button', { name: /Tùy chọn/ })
+  await options.click()
   await contactRow.getByRole('button', { name: 'Đổi tên' }).click()
-  await contactRow.getByLabel('Tên gợi nhớ cho ' + displays[1]).fill('Đồng đội B')
-  await contactRow.getByRole('button', { name: 'Lưu' }).click()
+  await contactDialog.getByLabel('Tên gợi nhớ').fill('Đồng đội B')
+  await contactDialog.getByRole('button', { name: 'Lưu' }).click()
   await contactRow.getByText('Đồng đội B', { exact: true }).waitFor()
-  await contactRow.getByRole('button', { name: 'Xóa' }).click()
+  await pageA.getByLabel('Tìm liên hệ').fill('@' + names[1])
+  await options.click()
+  await contactRow.getByRole('button', { name: 'Xóa liên hệ' }).click()
+  await contactDialog.getByRole('button', { name: 'Hủy' }).click()
+  await options.click()
+  await contactRow.getByRole('button', { name: 'Xóa liên hệ' }).click()
+  await contactDialog.getByRole('button', { name: 'Xóa', exact: true }).click()
   await contactRow.waitFor({ state: 'detached' })
   console.log('PASS Step 2 chat states, reconnect, UUID fallback and one-way contacts UI.')
 } catch (error) {

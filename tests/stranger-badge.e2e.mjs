@@ -46,14 +46,18 @@ try {
   await b.locator('.thread-header .stranger-label').waitFor()
   assert.equal(await a.locator('.conv-list .stranger-label').count(), 0)
   assert.equal(await a.locator('.thread-meta .stranger-label').innerText(), 'NGƯỜI LẠ')
+  assert.equal(await a.locator('.conv-item').filter({ hasText: '@' + run.names[1] }).count(), 0)
+  assert.equal(await a.locator('.stranger-label + .thread-username').innerText(), '@' + run.names[1])
   await a.getByRole('button', { name: 'Thêm liên hệ', exact: true }).waitFor()
   console.log('PASS stranger label below name and add-contact bar, absent from conversation list')
 
   // Kiem tra khoang cach hai vach ngan bang nhau, khong bi CSS route ghi de margin.
-  const metadataSpacing = await a.locator('.thread-meta .chat-connection-state, .thread-meta .text-route').evaluateAll(elements =>
+  const metadataSpacing = await a.locator('.thread-username, .thread-meta .chat-connection-state, .thread-meta .text-route').evaluateAll(elements =>
     elements.map(element => ({ margin: getComputedStyle(element).marginLeft,
-      padding: getComputedStyle(element).paddingLeft })))
+      padding: getComputedStyle(element).paddingLeft, divider: getComputedStyle(element).borderLeftWidth })))
+  assert.equal(metadataSpacing[0].divider, '1px')
   assert.deepEqual(metadataSpacing[0], metadataSpacing[1], 'Header dividers must have equal spacing')
+  assert.deepEqual(metadataSpacing[1], metadataSpacing[2], 'Route divider must have the same spacing')
 
   // Thanh lien he phai can giua icon, noi dung va nut tren cung mot hang o man hinh hep.
   for (const width of [1366, 1024, 901, 900, 768, 390, 320]) {
@@ -86,27 +90,28 @@ try {
       displayName: 'Trần Bình với tên liên hệ rất dài để kiểm tra cách căn chỉnh khung trò chuyện',
       isOnline: false, lastSeenAt: '2026-10-01T12:30:00Z' } } })
   })
-  await openConversation(a, 'Trần Bình')
+  // Re-selecting the same conversation preserves its state. An online event requests a fresh snapshot.
+  await a.evaluate(() => window.dispatchEvent(new Event('online')))
   await a.locator('.thread-name').filter({ hasText: 'tên liên hệ rất dài' }).waitFor()
   for (const width of [1366, 901, 390, 320]) {
     await a.setViewportSize({ width, height: 900 })
     const geometry = await a.locator('.thread').evaluate(thread => {
       const rect = selector => thread.querySelector(selector).getBoundingClientRect().toJSON()
       return { header: rect('.thread-header'), avatar: rect('.thread-header .avatar'),
-        title: rect('.thread-name'), meta: rect('.thread-meta'),
+        title: rect('.thread-name'), meta: rect('.thread-meta'), username: rect('.thread-username'),
         status: rect('.chat-connection-state'), route: rect('.text-route'), bar: rect('.stranger-contact') }
     })
     assert.ok(geometry.title.left >= geometry.avatar.right, `Long title must not overlap avatar at ${width}px`)
     assert.ok(geometry.title.bottom <= geometry.meta.top, `Title and metadata must not overlap at ${width}px`)
     assert.ok(geometry.header.bottom <= geometry.bar.top, `Header must not overlap contact bar at ${width}px`)
-    for (const name of ['title', 'meta', 'status', 'route']) {
+    for (const name of ['title', 'meta', 'username', 'status', 'route']) {
       assert.ok(geometry[name].right <= geometry.header.right && geometry[name].left >= geometry.header.left,
         `${name} must fit inside header at ${width}px`)
     }
   }
   await a.unroute(detailUrl)
   await a.setViewportSize({ width: 1366, height: 900 })
-  await openConversation(a, 'Trần Bình')
+  await a.evaluate(() => window.dispatchEvent(new Event('online')))
   await a.waitForFunction(() => document.querySelector('.thread-name')?.textContent === 'Trần Bình')
   console.log('PASS long name and offline status stay within header without overlap')
 
@@ -169,6 +174,8 @@ try {
   await popup.waitFor({ state: 'hidden' })
   await a.locator('.stranger-contact').waitFor({ state: 'hidden' })
   assert.equal(await a.locator('.stranger-label').count(), 0)
+  assert.equal(await a.locator('.thread-username').innerText(), '@' + run.names[1])
+  assert.equal(await a.locator('.thread-username').evaluate(node => getComputedStyle(node).borderLeftWidth), '0px')
   const ownContacts = await api('/contacts', { token: run.tokens[0] })
   assert.equal(ownContacts.data.filter(contact => contact.user.id === run.users[1].id).length, 1)
   assert.equal(ownContacts.data.find(contact => contact.user.id === run.users[1].id).alias, 'Bình lớp mạng')
@@ -176,8 +183,13 @@ try {
   console.log('PASS popup preserves alias on failure/retry, saves one contact and hides bar only for owner')
 
   await contactTab.getByRole('button', { name: 'Danh bạ', exact: true }).click()
-  await contactTab.locator('.contact-list-item').filter({ hasText: '@' + run.names[1] })
-    .getByRole('button', { name: 'Xóa', exact: true }).click()
+  const contactRow = contactTab.locator('.contact-list-item').filter({ hasText: '@' + run.names[1] })
+  async function deleteContact() {
+    await contactRow.getByRole('button', { name: /Tùy chọn/ }).click()
+    await contactRow.getByRole('button', { name: 'Xóa liên hệ' }).click()
+    await contactTab.getByRole('dialog').getByRole('button', { name: 'Xóa', exact: true }).click()
+  }
+  await deleteContact()
   await a.locator('.stranger-contact').waitFor({ state: 'visible' })
 
   // Them lien he o tab khac, header dang mo phai tu cap nhat qua SignalR.
@@ -193,8 +205,7 @@ try {
     .find(contact => contact.user.id === run.users[1].id).alias, null)
   console.log('PASS adding own contact in another tab removes own badge only')
 
-  await contactTab.locator('.contact-list-item').filter({ hasText: '@' + run.names[1] })
-    .getByRole('button', { name: 'Xóa', exact: true }).click()
+  await deleteContact()
   await a.locator('.stranger-label').waitFor({ state: 'visible' })
   console.log('PASS deleting own contact restores badge in the open chat')
 

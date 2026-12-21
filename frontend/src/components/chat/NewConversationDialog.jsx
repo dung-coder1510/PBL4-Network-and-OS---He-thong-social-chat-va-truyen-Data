@@ -25,7 +25,7 @@ export default function NewConversationDialog({ token, onClose, onCreated, onSes
   // Debounce và hủy kết quả cũ để tìm nhanh không bị ghi đè bởi request chậm.
   useEffect(() => {
     const controller = new AbortController()
-    const term = query.trim()
+    const term = query.trim().replace(/^@/, '')
     if (term.length < 2) return () => controller.abort()
     const timer = setTimeout(async () => {
       try {
@@ -48,7 +48,7 @@ export default function NewConversationDialog({ token, onClose, onCreated, onSes
     setResults([])
     setSelected(null)
     setError('')
-    setLoading(value.trim().length >= 2)
+    setLoading(value.trim().replace(/^@/, '').length >= 2)
   }
   function retrySearch() {
     search(query)
@@ -91,8 +91,8 @@ export default function NewConversationDialog({ token, onClose, onCreated, onSes
         <div className="conversation-search-results" aria-busy={loading}>
           {loading && <p role="status">Đang tìm người dùng…</p>}
           {error && <div role="alert"><p>{error}</p><button className="btn" type="button" disabled={busy} onClick={retrySearch}>Tìm lại</button></div>}
-          {!loading && !error && query.trim().length < 2 && <p>Nhập tên người bạn muốn trò chuyện.</p>}
-          {!loading && !error && query.trim().length >= 2 && !results.length && <p>Không tìm thấy người dùng phù hợp.</p>}
+          {!loading && !error && query.trim().replace(/^@/, '').length < 2 && <p>Nhập tên người bạn muốn trò chuyện.</p>}
+          {!loading && !error && query.trim().replace(/^@/, '').length >= 2 && !results.length && <p>Không tìm thấy người dùng phù hợp.</p>}
           {results.map(person => (
             <button className={`conversation-person${selected?.id === person.id ? ' selected' : ''}`}
               type="button" key={person.id} disabled={busy} aria-pressed={selected?.id === person.id}

@@ -1,66 +1,219 @@
 import { useState } from 'react'
 import Icon from '../../../components/Icon.jsx'
-import { AccountState, Empty, Feedback, Pager } from '../AdminUi.jsx'
-import { actionName, queryString, time } from '../format.js'
+import { Empty, Feedback, Pager } from '../AdminUi.jsx'
+import { queryString, usernameTerm } from '../format.js'
+import LogTree from './LogTree.jsx'
 import { useAdminQuery } from '../useAdminQuery.js'
 
-export default function AuditPanel({ token, active, revision, onFailure, target, onUser, onClearTarget }) {
-  const [actor, setActor] = useState('')
-  const [search, setSearch] = useState('')
-  const [action, setAction] = useState('')
-  const [from, setFrom] = useState('')
-  const [to, setTo] = useState('')
-  const [filter, setFilter] = useState({})
-  const [pageState, setPageState] = useState({ targetId: target?.id, cursors: [''] })
-  const [refresh, setRefresh] = useState(0)
-  const [validation, setValidation] = useState('')
-  const pages = pageState.targetId === target?.id ? pageState.cursors : ['']
-  const setPages = value => setPageState({ targetId: target?.id, cursors: typeof value === 'function' ? value(pages) : value })
-  const logs = useAdminQuery('/admin/audit-logs?' + queryString({ ...filter, userId: target?.id, beforeId: pages.at(-1) }),
-    { token, active, revision: `${revision}:${refresh}`, onFailure })
-  function apply(event) {
+const EMPTY_FILTERS = {
+  action: '',
+  actor: '',
+  target: '',
+  from: '',
+  to: '',
+}
+
+function toUtcParam(localDateTime) {
+  if (!localDateTime) return ''
+  // Match the day headings and timestamps even when the browser runs abroad.
+  const date = new Date(localDateTime + '+07:00')
+  return Number.isNaN(date.getTime()) ? '' : date.toISOString()
+}
+
+export default function AuditPanel({
+  token,
+  active = true,
+  revision = 0,
+  onFailure,
+  target = null,
+  onClearTarget,
+  onUser,
+}) {
+  const [draft, setDraft] = useState(EMPTY_FILTERS)
+  const [filters, setFilters] = useState(EMPTY_FILTERS)
+  const [cursors, setCursors] = useState([null])
+  const [expanded, setExpanded] = useState(false)
+  const [manualTick, setManualTick] = useState(0)
+  const [prevTargetId, setPrevTargetId] = useState(target?.id ?? null)
+
+  if ((target?.id ?? null) !== prevTargetId) {
+    setPrevTargetId(target?.id ?? null)
+    setCursors([null])
+  }
+
+  const beforeId = cursors.at(-1)
+  const targetInput = target ? `@${target.username}` : draft.target
+
+  const invalidDates = draft.from && draft.to && draft.from >= draft.to
+  const canReset = target || Object.values(draft).some(Boolean) || Object.values(filters).some(Boolean)
+
+  const query = queryString({
+    userId: target?.id ?? undefined,
+    target: target ? undefined : filters.target,
+    actor: filters.actor,
+    action: filters.action,
+    from: toUtcParam(filters.from),
+    to: toUtcParam(filters.to),
+    beforeId: beforeId ?? undefined,
+    limit: 20,
+  })
+
+  const resource = useAdminQuery(`/admin/audit-logs?${query}`, {
+    token,
+    active,
+    revision: revision + manualTick,
+    onFailure,
+  })
+  const data = resource.data
+  const items = data?.items || []
+
+  function applyFilters(event) {
     event.preventDefault()
-    if (from && to && from > to) { setValidation('Ngày bắt đầu phải trước hoặc bằng ngày kết thúc.'); return }
-    const start = from ? new Date(from + 'T00:00:00+07:00').toISOString() : ''
-    const end = to ? new Date(Date.parse(to + 'T00:00:00+07:00') + 86400000).toISOString() : ''
-    setFilter({ actor: actor.trim(), target: search.trim(), action, from: start, to: end }); setPages(['']); setValidation('')
+    if (invalidDates) {
+      setExpanded(true)
+      return
+    }
+    setFilters({ ...draft, target: usernameTerm(draft.target), actor: usernameTerm(draft.actor) })
+    setCursors([null])
   }
-  function clear() {
-    setActor(''); setSearch(''); setAction(''); setFrom(''); setTo(''); setFilter({}); setPages(['']); setValidation(''); onClearTarget()
+
+  function resetFilters() {
+    onClearTarget?.()
+    setExpanded(false)
+    setDraft(EMPTY_FILTERS)
+    setFilters(EMPTY_FILTERS)
+    setCursors([null])
   }
-  return <>
-    <header className="aw-section-heading"><div><h2>Nhật ký quản trị</h2><p>Ai đã thay đổi quyền truy cập, vào lúc nào và vì sao.</p></div>
-      <button className="btn" type="button" disabled={logs.loading} onClick={() => setRefresh(value => value + 1)}>Làm mới</button></header>
-    {target && <div className="aw-alert"><Icon name="users" /><span>Đang lọc tài khoản @{target.username}</span>
-      <button className="aw-link" type="button" onClick={onClearTarget}>Bỏ lọc tài khoản</button></div>}
-    <form className="aw-audit-filters" onSubmit={apply}>
-      <label>Tài khoản đích<input value={search} onChange={event => setSearch(event.target.value)} maxLength={100} placeholder="Tên hoặc @username" /></label>
-      <label>Admin thực hiện<input value={actor} onChange={event => setActor(event.target.value)} maxLength={100} placeholder="Tên hoặc @username" /></label>
-      <label>Thao tác<select value={action} onChange={event => setAction(event.target.value)}><option value="">Tất cả thao tác</option><option value="DisableUser">Khóa</option><option value="EnableUser">Mở khóa</option></select></label>
-      <label>Từ ngày<input type="date" value={from} onChange={event => setFrom(event.target.value)} max="9998-12-31" /></label>
-      <label>Đến ngày<input type="date" value={to} onChange={event => setTo(event.target.value)} max="9998-12-31" /></label>
-      <div className="aw-filter-actions"><button className="btn btn--primary" type="submit">Áp dụng</button><button className="aw-link" type="button" onClick={clear}>Xóa bộ lọc</button></div>
-    </form>
-    {validation && <p className="aw-alert aw-alert--error" role="alert">{validation}</p>}
-    <Feedback resource={logs} onRetry={() => setRefresh(value => value + 1)} />
-    {logs.data && <><div className="aw-list-caption"><span>Các thao tác đã hoàn thành</span><span>Giờ Việt Nam</span></div>
-      <ol className="aw-audit-feed" aria-label="Các thao tác quản trị" aria-busy={logs.loading}>
-        {logs.data.items.map(log => <li key={log.id} className={log.newIsDisabled ? 'is-disable' : 'is-enable'}>
-          <span className="aw-audit-marker"><Icon name={log.newIsDisabled ? 'lock' : 'unlock'} /></span>
-          <article><header><div><strong>{log.adminName}</strong><span> đã {actionName(log.action).toLowerCase()} </span>
-            <button className="aw-link" type="button" onClick={() => onUser(log.targetUserId)}>@{log.targetUsername}</button></div>
-            <time dateTime={log.createdAt}>{time(log.createdAt)}</time></header>
-            <p className="aw-audit-actor">@{log.adminUsername} - Tài khoản đích #{log.targetUserId}</p>
-            <div className="aw-state-change"><AccountState user={{ isDisabled: log.oldIsDisabled }} /><span aria-label="chuyển thành">→</span>
-              <AccountState user={{ isDisabled: log.newIsDisabled }} /></div>
-            <p className="aw-audit-reason">{log.reason}</p>
-            <details className="aw-record-details"><summary>Thông tin bản ghi</summary><dl><div><dt>Mã bản ghi</dt><dd>{log.id}</dd></div>
-              <div><dt>Mã thao tác</dt><dd>{log.requestId}</dd></div></dl></details>
-          </article>
-        </li>)}
-      </ol>
-      {!logs.loading && !logs.data.items.length && <Empty icon="history" title="Chưa có nhật ký phù hợp">Các lần khóa và mở khóa thành công sẽ xuất hiện tại đây.</Empty>}
-      <Pager page={pages.length} loading={logs.loading} hasNext={!!logs.data.nextCursor} onPrevious={() => setPages(values => values.slice(0, -1))}
-        onNext={() => setPages(values => [...values, logs.data.nextCursor])} /></>}
-  </>
+
+  function updateDraft(field, value) {
+    if (field === 'target' && target) onClearTarget?.()
+    setDraft(previous => ({ ...previous, [field]: value }))
+  }
+
+  return (
+    <div className="aw-card aw-journal">
+      <header className="aw-section-heading">
+        <h2>Nhật ký quản trị</h2>
+        <div className="aw-heading-actions">
+          <button
+            className="aw-btn-xs"
+            type="button"
+            onClick={() => setManualTick(value => value + 1)}
+          >
+            Làm mới
+          </button>
+        </div>
+      </header>
+
+      <form className="aw-audit-filters-wrap" onSubmit={applyFilters}>
+        <div className="aw-audit-bar">
+          <label className="aw-search">
+            <Icon name="search" />
+            <input
+              aria-label="Tìm người bị tác động"
+              placeholder="Tìm tài khoản liên quan…"
+              maxLength={100}
+              value={targetInput}
+              onChange={event => updateDraft('target', event.target.value)}
+            />
+          </label>
+
+          <select
+            aria-label="Hành động"
+            value={draft.action}
+            onChange={event => updateDraft('action', event.target.value)}
+          >
+            <option value="">Tất cả thao tác</option>
+            <option value="DisableUser">Khóa tài khoản</option>
+            <option value="EnableUser">Mở khóa tài khoản</option>
+            <option value="ResetPassword">Đặt lại mật khẩu</option>
+            <option value="RevokeSessions">Thu hồi phiên</option>
+            <option value="ChangeRole">Đổi quyền</option>
+            <option value="CancelTransfer">Hủy phiên truyền tệp</option>
+            <option value="UpdateSettings">Đổi cấu hình</option>
+          </select>
+
+          <button
+            className="aw-btn-xs"
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => setExpanded(value => !value)}
+          >
+            {expanded ? 'Thu gọn' : 'Thêm bộ lọc'}
+          </button>
+          <button className="btn btn--primary" type="submit">Lọc</button>
+          {canReset && (
+            <button className="aw-link" type="button" onClick={resetFilters}>Đặt lại</button>
+          )}
+        </div>
+
+        {!expanded && (filters.actor || filters.from || filters.to) && (
+          <p className="aw-caption aw-applied-filters">
+            {[
+              filters.actor && 'Quản trị viên @' + filters.actor,
+              filters.from && 'Từ ' + filters.from.replace('T', ' '),
+              filters.to && 'Đến trước ' + filters.to.replace('T', ' '),
+            ].filter(Boolean).join(' · ')}
+          </p>
+        )}
+        {expanded && (
+          <div className="aw-audit-date-row">
+            <label>
+              Quản trị viên
+              <input
+                aria-label="Tìm quản trị viên"
+                placeholder="Tên hoặc @username"
+                maxLength={100}
+                value={draft.actor}
+                onChange={event => updateDraft('actor', event.target.value)}
+              />
+            </label>
+            <label>
+              Từ (giờ Việt Nam)
+              <input
+                type="datetime-local"
+                value={draft.from}
+                onChange={event => updateDraft('from', event.target.value)}
+              />
+            </label>
+            <label>
+              Đến trước
+              <input
+                type="datetime-local"
+                value={draft.to}
+                onChange={event => updateDraft('to', event.target.value)}
+              />
+            </label>
+            {invalidDates && (
+              <span className="aw-error" role="alert">Ngày bắt đầu phải trước ngày kết thúc.</span>
+            )}
+          </div>
+        )}
+      </form>
+
+      <Feedback resource={resource} onRetry={() => setManualTick(value => value + 1)} />
+
+      {data && items.length === 0 ? (
+        <Empty icon="history" title="Chưa có bản ghi nhật ký phù hợp">
+          {canReset ? 'Thử đổi khoảng thời gian hoặc đặt lại bộ lọc.' : 'Các thao tác quản trị sẽ xuất hiện tại đây.'}
+        </Empty>
+      ) : null}
+
+      {items.length > 0 && (
+        <>
+          <LogTree key={query} items={items} onUser={onUser} />
+
+          {(cursors.length > 1 || data?.nextCursor) && <Pager
+            page={cursors.length}
+            loading={resource.loading}
+            hasNext={Boolean(data?.nextCursor)}
+            onPrevious={() => setCursors(values => values.length > 1 ? values.slice(0, -1) : values)}
+            onNext={() => {
+              if (data?.nextCursor) setCursors(values => [...values, data.nextCursor])
+            }}
+          />}
+        </>
+      )}
+    </div>
+  )
 }

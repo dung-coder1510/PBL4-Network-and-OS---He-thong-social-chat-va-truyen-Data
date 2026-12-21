@@ -11,11 +11,11 @@ namespace PBL4.Models
         public int AdminUserId { get; set; } //[cite: 10]
         public User AdminUser { get; set; } = null!;
 
-        public int TargetUserId { get; set; } //[cite: 10]
-        public User TargetUser { get; set; } = null!;
+        public int? TargetUserId { get; set; } //[cite: 10]
+        public User? TargetUser { get; set; }
 
         [Required]
-        [StringLength(20)]
+        [StringLength(32)]
         public string Action { get; set; } = null!; //[cite: 10]
 
         public bool OldIsDisabled { get; set; } //[cite: 10]
@@ -24,6 +24,9 @@ namespace PBL4.Models
         [Required]
         [StringLength(500)]
         public string Reason { get; set; } = null!; //[cite: 10]
+
+        [StringLength(500)]
+        public string? Detail { get; set; }
 
         public DateTime CreatedAt { get; set; } //[cite: 10]
     }   

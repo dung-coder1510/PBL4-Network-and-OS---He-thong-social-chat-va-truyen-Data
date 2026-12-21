@@ -56,6 +56,8 @@ namespace PBL4
             builder.Services.AddControllers();
             builder.Services.AddPbl4Auth(builder.Configuration, builder.Environment);
             builder.Services.AddSingleton<MonitoringService>();
+            builder.Services.AddSingleton<SystemSettingsService>();
+            builder.Services.AddSingleton<SystemHealthService>();
             builder.Services.AddHostedService<MonitoringArchiveWorker>();
             builder.Services.AddSignalR(options => {
                 options.AddFilter<MonitoringService>();
@@ -152,10 +154,24 @@ namespace PBL4
                     context.Request.Body = originalRequest;
                     context.Response.Body = originalResponse;
                     monitoring.LeaveHttp();
-                    if (context.Response.StatusCode >= 500) outcome = "error";
-                    else if (context.Response.StatusCode >= 400 && outcome == "ok") outcome = "rejected";
                     var route = (context.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText ?? "unmatched";
-                    context.RequestServices.GetRequiredService<MonitoringService>().Record("HTTP",
+                    var reqUid = int.TryParse(context.User.FindFirst("sub")?.Value, out var parsedUid)
+                        ? (int?)parsedUid : null;
+                    var reqSource = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+                    if (context.Response.StatusCode >= 500)
+                    {
+                        outcome = "error";
+                        monitoring.RecordHttp5xx(reqUid, reqSource, context.Request.Method + " " + route);
+                    }
+                    else if (context.Response.StatusCode == 429 && outcome == "ok")
+                    {
+                        outcome = "rate_limited";
+                    }
+                    else if (context.Response.StatusCode >= 400 && outcome == "ok")
+                    {
+                        outcome = "rejected";
+                    }
+                    monitoring.Record("HTTP",
                         context.Request.Method + " " + route,
                         System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds, outcome, input.Bytes, output.Bytes);
                 }

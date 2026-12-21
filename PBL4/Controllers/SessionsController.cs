@@ -47,25 +47,35 @@ public sealed class SessionsController(AppDbContext db, PasswordService password
         var user = candidate is null ? null : await db.Users.SingleOrDefaultAsync(u => u.Id == candidate.Id, ct);
         var verified = passwords.Verify(user, request.Password);
         if (user is null || verified == PasswordVerificationResult.Failed)
+        {
+            if (user is not null && !user.IsDisabled)
+            {
+                user.FailedLoginCount = checked(user.FailedLoginCount + 1);
+                user.LastFailedLoginAt = DateTime.UtcNow;
+                try { await db.SaveChangesAsync(ct); }
+                catch (DbUpdateConcurrencyException) { }
+            }
             return Problem(statusCode: 401, title: "Tên đăng nhập hoặc mật khẩu không đúng.",
                 extensions: new Dictionary<string, object?> { ["code"] = "INVALID_CREDENTIALS" });
+        }
         if (user.IsDisabled)
             return Problem(statusCode: 403, title: "Tài khoản đã bị khóa.",
                 extensions: new Dictionary<string, object?> { ["code"] = "ACCOUNT_DISABLED" });
 
+        user.LastLoginAt = DateTime.UtcNow;
+        user.FailedLoginCount = 0;
         if (verified == PasswordVerificationResult.SuccessRehashNeeded)
-        {
             user.PasswordHash = passwords.Hash(user, request.Password);
-            try { await db.SaveChangesAsync(ct); }
-            catch (DbUpdateConcurrencyException)
-            {
-                // Không ghi đè trạng thái account nếu admin sửa trong lúc rehash.
-                await db.Entry(user).ReloadAsync(ct);
-                if (db.Entry(user).State == EntityState.Detached || user.IsDisabled)
-                    return Unauthorized();
-                if (passwords.Verify(user, request.Password) == PasswordVerificationResult.Failed)
-                    return Unauthorized();
-            }
+
+        try { await db.SaveChangesAsync(ct); }
+        catch (DbUpdateConcurrencyException)
+        {
+            // Không ghi đè trạng thái account nếu admin sửa trong lúc login.
+            await db.Entry(user).ReloadAsync(ct);
+            if (db.Entry(user).State == EntityState.Detached || user.IsDisabled)
+                return Unauthorized();
+            if (passwords.Verify(user, request.Password) == PasswordVerificationResult.Failed)
+                return Unauthorized();
         }
         var (session, refreshToken, refreshExpiresAt) = tokens.CreateWithRefresh(user, sessions);
         AppendRefreshCookie(refreshToken, refreshExpiresAt);

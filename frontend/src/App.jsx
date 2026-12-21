@@ -310,7 +310,8 @@ function App() {
               onOpenConversation={openConversation}
               onOpenContacts={() => navigate('contacts')} />
           : visiblePage === 'admin'
-          ? <AdminPage token={session.accessToken} onSessionExpired={handleAuthError} onAccessLost={adminAccessLost} />
+          ? <AdminPage token={session.accessToken} currentUserId={session.user.id}
+              onSessionExpired={handleAuthError} onAccessLost={adminAccessLost} />
           : <EmptyWorkspacePage page={visiblePage} user={session.user} />}
       </AppShell>
       </FileTransferProvider>

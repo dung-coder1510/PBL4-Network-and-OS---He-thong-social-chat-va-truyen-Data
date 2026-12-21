@@ -1,51 +1,120 @@
-import { useState } from 'react'
-import { Feedback, Freshness } from '../AdminUi.jsx'
+import { useEffect, useState } from 'react'
+import { Feedback, Freshness, Pager, RefreshButton } from '../AdminUi.jsx'
 import { number, queryString } from '../format.js'
 import { useAdminQuery, useElapsed } from '../useAdminQuery.js'
-import ConnectionsView from './ConnectionsView.jsx'
-import TrafficView from './TrafficView.jsx'
+import TransferFullDetail from './TransferFullDetail.jsx'
 import TransfersView from './TransfersView.jsx'
 
-const views = [['connections', 'Kết nối'], ['traffic', 'Lưu lượng'], ['transfers', 'Truyền tệp']]
+export default function MonitoringPanel({
+  token,
+  active = true,
+  initialFilter = 'all',
+  initialFailure,
+  onFailure,
+  onUser,
+}) {
+  const [revision, setRevision] = useState(0)
+  const [detailId, setDetailId] = useState(null)
+  const [search, setSearch] = useState('')
+  const [filters, setFilters] = useState({
+    fileSearch: '', fileStatus: initialFilter, fileRoute: 'all',
+    window: initialFailure?.windowKey ?? '24h', fileFailureCode: initialFailure?.code,
+  })
+  const [pages, setPages] = useState([null])
+  function updateFilter(patch) {
+    setPages([null])
+    setFilters(current => ({ ...current, ...patch }))
+  }
+  useEffect(() => {
+    if (search.trim() === filters.fileSearch) return
+    const timer = setTimeout(() => updateFilter({ fileSearch: search.trim() }), 320)
+    return () => clearTimeout(timer)
+  }, [search, filters.fileSearch])
 
-export default function MonitoringPanel({ token, active = true, onFailure, onUser }) {
-  const [view, setView] = useState('connections')
-  const [userPages, setUserPages] = useState([0])
-  const [filePages, setFilePages] = useState([''])
-  const [refresh, setRefresh] = useState(0)
-  const resource = useAdminQuery('/admin/monitoring?' + queryString({ afterUserId: userPages.at(-1), beforeFileId: filePages.at(-1) }),
-    { token, active, interval: 5000, revision: refresh, onFailure })
-  const elapsed = useElapsed(resource.receivedAt, active)
+  const query = queryString({ ...filters, beforeFileId: pages.at(-1) })
+  const resource = useAdminQuery('/admin/monitoring?' + query, {
+    token,
+    active,
+    revision,
+    interval: 5000,
+    onFailure,
+  })
+  const age = useElapsed(resource.receivedAt, active)
+
   const data = resource.data
   const metrics = data?.metrics
-  const age = event => Math.max(0, (Date.parse(metrics.generatedAt) - Date.parse(event.at)) / 1000 + (elapsed || 0))
-  function keyboard(event, index) {
-    let next
-    if (event.key === 'ArrowRight') next = (index + 1) % views.length
-    if (event.key === 'ArrowLeft') next = (index + views.length - 1) % views.length
-    if (event.key === 'Home') next = 0
-    if (event.key === 'End') next = views.length - 1
-    if (next == null) return
-    event.preventDefault(); setView(views[next][0]); document.getElementById(`aw-monitor-tab-${views[next][0]}`).focus()
+  const summary = data?.summary
+  const detailFile = detailId && data?.files ? data.files.find(file => file.id === detailId) : null
+  // A live transfer may finish and drop out of the current filter during a refresh.
+  if (detailId && data && !detailFile) setDetailId(null)
+
+  function refresh() {
+    setRevision(value => value + 1)
   }
-  return <>
-    <header className="aw-section-heading"><div><h2>Hoạt động hệ thống</h2><p>Kiểm tra kết nối, lưu lượng và diễn biến truyền tệp.</p></div>
-      <button className="btn" type="button" disabled={resource.loading || [401, 403].includes(resource.status)} onClick={() => setRefresh(value => value + 1)}>Làm mới</button></header>
-    <div className="aw-monitor-strip"><dl><div><dt>Kết nối mở</dt><dd>{metrics ? number(metrics.totalConnections) : '—'}</dd></div>
-      <div><dt>Tài khoản có kết nối</dt><dd>{metrics ? number(metrics.connectedUsers) : '—'}</dd></div>
-      <div><dt>Đang xử lý</dt><dd>{metrics ? `${number(metrics.activeHttp ?? 0)} HTTP / ${number(metrics.activeHub ?? 0)} Hub` : '—'}</dd></div></dl>
-      <Freshness seconds={elapsed} /></div>
-    <Feedback resource={resource} onRetry={() => setRefresh(value => value + 1)} />
-    <div className="aw-monitor-tabs" role="tablist" aria-label="Nội dung giám sát">{views.map(([key, label], index) =>
-      <button key={key} id={`aw-monitor-tab-${key}`} role="tab" type="button" aria-selected={view === key} tabIndex={view === key ? 0 : -1}
-        aria-controls={`aw-monitor-panel-${key}`} onClick={() => setView(key)} onKeyDown={event => keyboard(event, index)}>{label}</button>)}</div>
-    {data && <><section id="aw-monitor-panel-connections" role="tabpanel" aria-labelledby="aw-monitor-tab-connections" hidden={view !== 'connections'}>
-      <ConnectionsView data={data} loading={resource.loading} page={userPages.length} age={age} onUser={onUser}
-        onPrevious={() => setUserPages(values => values.slice(0, -1))} onNext={() => setUserPages(values => [...values, data.nextUserId])} /></section>
-      <section id="aw-monitor-panel-traffic" role="tabpanel" aria-labelledby="aw-monitor-tab-traffic" hidden={view !== 'traffic'}><TrafficView metrics={metrics} /></section>
-      <section id="aw-monitor-panel-transfers" role="tabpanel" aria-labelledby="aw-monitor-tab-transfers" hidden={view !== 'transfers'}>
-        <TransfersView data={data} loading={resource.loading} page={filePages.length} age={age}
-          onPrevious={() => setFilePages(values => values.slice(0, -1))} onNext={() => setFilePages(values => [...values, data.nextFileId])} /></section>
-    </>}
-  </>
+
+  if (detailFile) {
+    return (
+      <>
+        <Feedback resource={resource} onRetry={refresh} />
+        <TransferFullDetail
+          file={detailFile}
+          events={metrics?.fileEvents || []}
+          token={token}
+          age={age}
+          onRefresh={refresh}
+          onBack={() => setDetailId(null)}
+          onUser={onUser}
+          onChanged={refresh}
+        />
+      </>
+    )
+  }
+
+  return (
+    <>
+      <div className="aw-card">
+        <header className="aw-section-heading">
+          <div>
+            <h2>Truyền tệp</h2>
+          </div>
+          <div className="aw-heading-actions">
+            {summary && (
+              <span className="aw-caption">
+                Relay: <strong>{number(summary.activeRelays)} / {number(summary.maxLiveRelays)}</strong>
+              </span>
+            )}
+            <Freshness seconds={age} />
+            <RefreshButton onClick={refresh} />
+          </div>
+        </header>
+
+        <Feedback resource={resource} onRetry={refresh} />
+
+        {data && (
+          <TransfersView
+            files={data.files}
+            events={metrics?.fileEvents || []}
+            search={search}
+            onSearch={setSearch}
+            filters={filters}
+            onFilter={updateFilter}
+            filteredOnServer={data.fileFiltersApplied && (!filters.fileFailureCode || data.fileFailureCode === filters.fileFailureCode)}
+            generatedAt={metrics?.generatedAt}
+            paged={pages.length > 1 || Boolean(data.nextFileId)}
+            onReset={() => {
+              setSearch('')
+              updateFilter({ fileSearch: '', fileStatus: 'all', fileRoute: 'all', fileFailureCode: null, window: '24h' })
+            }}
+            onUser={onUser}
+            onOpenDetail={setDetailId}
+          />
+        )}
+        {(pages.length > 1 || data?.nextFileId) && (
+          <Pager page={pages.length} loading={resource.loading} hasNext={Boolean(data?.nextFileId)}
+            onPrevious={() => setPages(current => current.slice(0, -1))}
+            onNext={() => setPages(current => [...current, data.nextFileId])} />
+        )}
+      </div>
+    </>
+  )
 }

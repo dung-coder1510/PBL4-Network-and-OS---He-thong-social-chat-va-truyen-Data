@@ -92,6 +92,8 @@ public sealed partial class FileTransferService
     public async Task<(FileTransferDto Transfer, string? SenderKey)> SwitchRelayAsync(long id, int userId,
         string sessionId, string? mode = null, int connections = 4)
     {
+        if (!IsHttpsRelayEnabled)
+            throw new FileRelayException(403, "HTTPS Relay hiện đang tạm tắt bởi quản trị viên.");
         if (mode is not null && mode != "multipart")
             throw new FileRelayException(400, "Chế độ chuyển tiếp tệp không hợp lệ.");
         if (mode == "multipart" && connections is not (1 or 2 or 4))
@@ -116,6 +118,8 @@ public sealed partial class FileTransferService
             await CheckRelayAccountsAsync(db, endpoints);
             transfer.AcceptedAt = null;
             transfer.Status = "offered";
+            transfer.Transport = "https";
+            transfer.Protocol = FormatRelayProtocol(mode == "multipart", mode == "multipart" ? connections : 1);
             await db.SaveChangesAsync();
             var multipart = mode == "multipart" && (transfer.Sha256 is not null || await SupportsDeferredHashAsync(db));
             endpoints.Relay = new RelaySession(endpoints.SenderSession, multipart, multipart ? connections : 1);
@@ -289,7 +293,7 @@ public sealed partial class FileTransferService
                         throw new FileRelayException(409, RelayConflict);
                     if (transfer.Status == "accepted")
                     {
-                        if (active.Values.Count(item => item.Relay?.IsTransferring == true) >= MaximumLiveRelays)
+                        if (active.Values.Count(item => item.Relay?.IsTransferring == true) >= EffectiveMaxLiveRelays)
                             throw new FileRelayException(503, "Máy chủ đang chuyển nhiều tệp. Vui lòng thử lại.");
                         transfer.Status = "transferring";
                         relay.MultipartStarted = true;
@@ -472,10 +476,11 @@ public sealed partial class FileTransferService
             var digest = ParseHash(hash);
             if (transfer.Sha256 is not null && !transfer.Sha256.SequenceEqual(digest))
                 throw new FileRelayException(400, "SHA-256 của tệp nguồn đã thay đổi.");
-            if (active.Values.Count(item => item.Relay?.IsTransferring == true) >= MaximumLiveRelays)
+            if (active.Values.Count(item => item.Relay?.IsTransferring == true) >= EffectiveMaxLiveRelays)
                 throw new FileRelayException(503, "Máy chủ đang chuyển nhiều tệp. Vui lòng thử lại.");
             transfer.Sha256 = digest;
             transfer.Status = "transferring";
+            transfer.Protocol = FormatRelayProtocol(false, connections);
             await db.SaveChangesAsync();
             var body = new RelayBody(new FileRelayPipe(connections), new FileRelayContent(transfer.FileSizeBytes,
                 Convert.ToHexString(digest).ToLowerInvariant()));
@@ -483,6 +488,10 @@ public sealed partial class FileTransferService
             relay.UploadClaimed = new bool[connections];
             relay.Touch();
             relay.Started.SetResult(body);
+            var streamAllocated = active.Values
+                .Where(item => item.Relay is { IsMultipart: false } r && r.Started.Task.IsCompletedSuccessfully)
+                .Sum(item => (long)item.Relay!.Started.Task.Result.Pipe.AllocatedBytes);
+            RecordHttpsTransferPeak(FileRelayPartStore.GlobalBufferedBytes + streamAllocated);
             await PublishAsync(transfer, endpoints);
             return (relay, body);
         }
@@ -622,10 +631,23 @@ public sealed partial class FileTransferService
     }
 
     private async Task<FileTransferDto> FinishRelayAsync(AppDbContext db, FileTransfer transfer,
-        EndpointPair endpoints, string status)
+        EndpointPair endpoints, string status, string? failureCode = null)
     {
         transfer.Status = status;
         transfer.FinishedAt = DateTime.UtcNow;
+        transfer.Transport = "https";
+        transfer.Protocol ??= FormatRelayProtocol(endpoints.Relay?.IsMultipart == true, endpoints.Relay?.ConnectionCount ?? 1);
+        transfer.RelayBytes = endpoints.Relay?.ForwardedBytes ?? transfer.RelayBytes;
+        if (status != "completed")
+        {
+            transfer.FailureCode = failureCode ?? (status switch
+            {
+                "cancelled" => "USER_CANCELLED",
+                "rejected" => "USER_REJECTED",
+                "expired" => "RELAY_EXPIRED",
+                _ => "RELAY_FAILED"
+            });
+        }
         await db.SaveChangesAsync();
         active.Remove(transfer.Id);
         endpoints.Relay!.Finished.TrySetResult(ToDto(transfer, endpoints.ReceiverId, endpoints));
