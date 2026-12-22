@@ -215,7 +215,7 @@ try {
   check('channel cut after commit falls back once')
 
   await a.reload({ waitUntil: 'networkidle' })
-  await login(a, 0)
+  await a.locator('.app-shell').waitFor()
   await openConversation(a, 1)
   await a.getByRole('log').getByText(proofText, { exact: true }).waitFor()
   assert.equal(await a.getByRole('log').getByText(lostAck, { exact: true }).count(), 1)

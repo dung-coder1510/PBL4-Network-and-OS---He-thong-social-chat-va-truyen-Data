@@ -68,7 +68,7 @@ export default function AddContactDialog({ token, existingIds, person, onClose, 
             aria-label="Đóng thêm liên hệ"><Icon name="close" /></button>
         </header>
         {person ? <div className="contact-dialog-person">
-          <Avatar person={{ id: person.id, name: person.displayName, online: person.isOnline }} />
+          <Avatar person={{ avatarPath: person.avatarPath, id: person.id, name: person.displayName, online: person.isOnline }} />
           <div><strong>{person.displayName}</strong><span>@{person.username}</span></div>
         </div> : <>
         <p>Tìm người dùng rồi đặt tên gợi nhớ nếu cần.</p>
@@ -87,7 +87,7 @@ export default function AddContactDialog({ token, existingIds, person, onClose, 
           {results.map(person => (
             <button className={`conversation-person${selected?.id === person.id ? ' selected' : ''}`}
               type="button" key={person.id} disabled={busy} onClick={() => setSelected(person)}>
-              <Avatar person={{ id: person.id, name: person.displayName, online: person.isOnline }} />
+              <Avatar person={{ avatarPath: person.avatarPath, id: person.id, name: person.displayName, online: person.isOnline }} />
               <span><strong>{person.displayName}</strong><small>@{person.username}</small></span>
               {selected?.id === person.id && <Icon name="check" />}
             </button>

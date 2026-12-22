@@ -178,7 +178,7 @@ export default function FileTransferDetailModal({
             <dt>Người liên hệ</dt>
             <dd>
               <div className="file-detail-peer">
-                <Avatar person={{ id: peerId, name: peerName }} size="sm" />
+                <Avatar person={{ id: peerId, name: peerName, avatarPath: conversation?.peer.avatarPath }} size="sm" />
                 <span>{peerName}</span>
                 {peerUsername && <small>@{peerUsername}</small>}
                 <span className={`files-dir-tag${sending ? ' is-out' : ' is-in'}`}>

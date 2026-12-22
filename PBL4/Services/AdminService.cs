@@ -15,9 +15,9 @@ public sealed class AdminException(int status, string code, string message) : Ex
     public string Code { get; } = code;
 }
 
-public sealed class AdminService(AppDbContext db, PresenceTracker presence, PresenceService presenceService,
+public sealed class AdminService(AppDbContext db, PresenceTracker presence, SessionCleanup cleanup,
     SessionRegistry sessions, UserAccessLock access, IHubContext<ChatHub, IChatClient> hub,
-    TextPeerSessionService text, FileTransferService files, PasswordService passwords,
+    PasswordService passwords,
     MonitoringService monitoring, ILogger<AdminService> logger)
 {
     public static IQueryable<AdminAuditDto> ProjectLogs(IQueryable<AdminAuditLog> query) => query.Select(x =>
@@ -134,7 +134,7 @@ public sealed class AdminService(AppDbContext db, PresenceTracker presence, Pres
             catch (Exception error) { pending = true; logger.LogWarning(error, "Account runtime cleanup pending for user {UserId}", userId); }
         }
         if (disabled)
-            await RevokeRuntimeSessionsAsync(userId, oldConnections, Attempt);
+            await cleanup.RunAsync(userId, oldConnections, Attempt);
         await Attempt(async () =>
         {
             var peers = await db.DirectConversations.AsNoTracking().Where(c => c.UserAID == userId || c.UserBID == userId)
@@ -177,7 +177,7 @@ public sealed class AdminService(AppDbContext db, PresenceTracker presence, Pres
         await db.SaveChangesAsync(ct);
 
         sessions.RevokeAll(userId);
-        await RevokeRuntimeSessionsAsync(userId, oldConnections, async op =>
+        await cleanup.RunAsync(userId, oldConnections, async op =>
         {
             try { await op(); }
             catch (Exception error) { logger.LogWarning(error, "Session revoke cleanup pending for user {UserId}", userId); }
@@ -223,7 +223,7 @@ public sealed class AdminService(AppDbContext db, PresenceTracker presence, Pres
 
         var oldConnections = presence.GetValidConnectionIds([userId]);
         sessions.RevokeAll(userId);
-        await RevokeRuntimeSessionsAsync(userId, oldConnections, async op =>
+        await cleanup.RunAsync(userId, oldConnections, async op =>
         {
             try { await op(); }
             catch (Exception error) { logger.LogWarning(error, "Password reset cleanup pending for user {UserId}", userId); }
@@ -299,7 +299,7 @@ public sealed class AdminService(AppDbContext db, PresenceTracker presence, Pres
         {
             var oldConnections = presence.GetValidConnectionIds([userId]);
             sessions.RevokeAll(userId);
-            await RevokeRuntimeSessionsAsync(userId, oldConnections, async op =>
+            await cleanup.RunAsync(userId, oldConnections, async op =>
             {
                 try { await op(); }
                 catch (Exception error) { logger.LogWarning(error, "Role demotion cleanup pending for user {UserId}", userId); }
@@ -307,16 +307,6 @@ public sealed class AdminService(AppDbContext db, PresenceTracker presence, Pres
         }
 
         return ToUser(target);
-    }
-
-    private async Task RevokeRuntimeSessionsAsync(int userId, IReadOnlyList<string> oldConnections,
-        Func<Func<Task>, Task> attempt)
-    {
-        if (oldConnections.Count > 0)
-            await attempt(() => hub.Clients.Clients(oldConnections).AccountUnavailable());
-        await attempt(() => presenceService.RevokeUserAsync(userId, CancellationToken.None));
-        await attempt(() => text.SweepAsync());
-        await attempt(() => files.SweepAsync());
     }
 
     private async Task<AdminChangeResult> ResultAsync(long logId, int userId, bool replayed, bool pending, CancellationToken ct) =>

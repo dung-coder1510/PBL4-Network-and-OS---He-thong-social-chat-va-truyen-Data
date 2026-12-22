@@ -65,6 +65,8 @@ namespace PBL4
             });
             builder.Services.AddScoped<MessageService>();
             builder.Services.AddScoped<AdminService>();
+            builder.Services.AddScoped<SessionCleanup>();
+            builder.Services.AddSingleton<AvatarStore>();
             builder.Services.AddSingleton<UserAccessLock>();
             builder.Services.AddScoped<MessageReceiptService>();
             builder.Services.AddSingleton<FileTransferService>();

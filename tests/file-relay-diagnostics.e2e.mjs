@@ -24,14 +24,20 @@ try {
   await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click()
   await page.locator('.app-shell').waitFor()
   await page.evaluate(() => { location.hash = 'settings' })
-  await page.getByRole('button', { name: 'Nhà phát triển 🛠️', exact: true }).click()
-  await page.getByRole('switch', { name: 'Kích hoạt chế độ nhà phát triển', exact: true }).click()
-  await page.getByLabel('Số kết nối HTTPS', { exact: true }).selectOption('4')
-  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('pbl4-developer-settings')).relayConnectionCount), 4)
+  await page.getByRole('button', { name: 'Nhà phát triển', exact: true }).click()
+  await page.getByRole('switch', { name: 'Hiện thông số truyền tệp', exact: true }).click()
+  const count = Number(process.env.DIAGNOSTIC_CONNECTIONS || 4)
+  const traffic = { GET: 0, PUT: 0 }
+  page.on('request', r => {
+    if (new URL(r.url()).pathname.endsWith('/relay/diagnostics')) traffic[r.method()]++
+  })
+  await page.getByLabel('Số kết nối HTTPS', { exact: true }).selectOption(String(count))
+  assert.equal(await page.evaluate(id => JSON.parse(localStorage.getItem('pbl4-settings:v2:' + id)).developer.relayConnectionCount, run.users[0].id), count)
   await page.getByRole('button', { name: 'Đo đường truyền HTTPS', exact: true }).click()
   await page.getByText('Đã đo xong và lưu tệp thử 110 MB. SHA-256 khớp.', { exact: true }).waitFor({ timeout: 90000 })
-  const result = await page.locator('.settings-card').filter({ hasText: 'Truyền file qua máy chủ' }).textContent()
-  console.log('Measured browser diagnostics:', result.match(/Máy này → máy chủ.*$/)?.[0])
+  assert.deepEqual(traffic, { GET: count, PUT: count })
+  const result = await page.locator('.prefs-results').innerText()
+  console.log('Measured browser diagnostics:', count, result)
   const saved = await page.evaluate(async () => {
     const file = await (await (await navigator.storage.getDirectory())
       .getFileHandle('wiremess-speed-test-110mb.bin')).getFile()

@@ -97,7 +97,7 @@ export default function NewConversationDialog({ token, onClose, onCreated, onSes
             <button className={`conversation-person${selected?.id === person.id ? ' selected' : ''}`}
               type="button" key={person.id} disabled={busy} aria-pressed={selected?.id === person.id}
               onClick={() => setSelected(person)}>
-              <Avatar person={{ id: person.id, name: person.displayName }} />
+              <Avatar person={{ avatarPath: person.avatarPath, id: person.id, name: person.displayName }} />
               <span><strong>{person.displayName}</strong><small>@{person.username}</small></span>
               {selected?.id === person.id && <Icon name="check" />}
             </button>

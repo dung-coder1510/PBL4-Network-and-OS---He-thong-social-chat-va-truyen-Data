@@ -1,32 +1,39 @@
 import { useEffect, useRef, useState } from 'react'
 import { pickFileDestination } from '../../services/fileStorage.js'
 import { measureRelayPath } from '../../services/fileRelayDiagnostics.js'
+import { useFileTransfers } from '../../realtime/fileTransferContext.js'
+import Icon from '../Icon.jsx'
 
-export default function RelayDiagnostics({ token }) {
+export default function RelayDiagnostics({ token, connections }) {
   const active = useRef(null)
   const [status, setStatus] = useState('')
   const [result, setResult] = useState(null)
   const [busy, setBusy] = useState(false)
+  const transfers = useFileTransfers()
+  const transferring = transfers?.items.some(t => ['accepted', 'transferring'].includes(t.status))
+  const supported = globalThis.isSecureContext && typeof globalThis.showSaveFilePicker === 'function'
   useEffect(() => () => {
     active.current?.abort()
     active.current = null
   }, [])
 
   async function measure() {
-    if (active.current) return
+    if (active.current || transferring || !supported) return
     const controller = new AbortController()
     active.current = controller
     setBusy(true)
     setResult(null)
+    setStatus('Chọn nơi lưu tệp thử…')
     try {
       const target = await pickFileDestination('wiremess-speed-test-110mb.bin')
-      const value = await measureRelayPath(token, target, controller.signal, setStatus)
+      const value = await measureRelayPath(token, target, controller.signal, setStatus, connections)
       if (controller.signal.aborted) return
       setResult(value)
       setStatus('Đã đo xong và lưu tệp thử 110 MB. SHA-256 khớp.')
     } catch (error) {
       if (active.current === controller)
-        setStatus(error.name === 'AbortError' ? 'Đã dừng phép đo.' : error.message)
+        setStatus(error.name === 'AbortError' ? 'Đã dừng phép đo.' : error.status === 429
+          ? 'Máy chủ đang bận hoặc đã đến giới hạn đo. Vui lòng thử lại sau một phút.' : error.message)
     } finally {
       if (active.current === controller) {
         active.current = null
@@ -35,23 +42,24 @@ export default function RelayDiagnostics({ token }) {
     }
   }
 
-  return <div className="relay-diagnostics-box">
-    <div className="relay-diagnostics-head">
-      <div>
-        <strong>Đo băng thông đường truyền HTTPS</strong>
-        <p>Đo riêng tải lên và tải xuống. Chọn nơi lưu tệp thử 110 MB, chạy phép đo khi các phiên gửi file đã kết thúc.</p>
-      </div>
-      <div className="relay-diagnostics-actions">
-        <button className="btn" type="button" disabled={busy} onClick={() => void measure()}>
-          Đo đường truyền HTTPS
-        </button>
-        {busy && <button className="btn btn--danger" type="button" onClick={() => active.current?.abort()}>Dừng đo</button>}
-      </div>
+  return <section className="settings-card prefs-diagnostics">
+    <h2>Kiểm tra đường truyền HTTPS</h2>
+    <p>Đo với {connections} yêu cầu{connections > 1 ? ' song song' : ''} mỗi chiều. Tải lên 110 MB, sau đó tải xuống và lưu tệp thử 110 MB.</p>
+    <div className="prefs-actions">
+      {busy ? <button className="btn btn--danger" type="button" onClick={() => active.current?.abort()}>Dừng đo</button>
+        : <button className="btn" type="button" disabled={!supported || transferring} onClick={measure}>
+          <Icon name="activity" />Đo đường truyền HTTPS
+        </button>}
+      {!supported && <p>Hãy mở bằng Chrome hoặc Edge trên HTTPS hoặc localhost để chọn nơi lưu.</p>}
+      {transferring && !busy && <p>Hãy chờ các phiên truyền tệp kết thúc trước khi đo.</p>}
     </div>
-    {status && <p className="relay-diagnostics-status" role="status">{status}</p>}
-    {result && <dl className="relay-diagnostics-grid">
-      <div><dt>Máy này → máy chủ</dt><dd>{result.uploadMBps.toFixed(2)} MB/s - {result.uploadSeconds.toFixed(1)} giây</dd></div>
-      <div><dt>Máy chủ → máy này và ghi đĩa</dt><dd>{result.downloadMBps.toFixed(2)} MB/s - {result.downloadSeconds.toFixed(1)} giây</dd></div>
-    </dl>}
-  </div>
+    {status && <p role="status">{status}</p>}
+    {result && <>
+      <dl className="prefs-results">
+        <div><dt>Tải lên</dt><dd>{result.uploadMBps.toFixed(2)} MB/s</dd><dt>{result.uploadSeconds.toFixed(1)} giây</dt></div>
+        <div><dt>Tải xuống và ghi đĩa</dt><dd>{result.downloadMBps.toFixed(2)} MB/s</dd><dt>{result.downloadSeconds.toFixed(1)} giây</dt></div>
+      </dl>
+      <p>{new Date(result.measuredAt).toLocaleString('vi-VN')} · {result.connections} yêu cầu mỗi chiều</p>
+    </>}
+  </section>
 }

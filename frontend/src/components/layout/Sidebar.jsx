@@ -7,7 +7,6 @@ import { useNotifications } from '../../realtime/notificationContext.js'
 const NAV_ITEMS = [
   ['chat', 'chat', 'Trò chuyện'],
   ['contacts', 'users', 'Danh bạ'],
-  ['calls', 'phone', 'Cuộc gọi'],
   ['files', 'folder', 'Tệp'],
   ['admin', 'shield', 'Quản trị'],
 ]
@@ -74,7 +73,7 @@ function Sidebar({ currentPage, onLogout, onNavigate, user, loggingOut, theme = 
 
       <div className="sidebar-footer">
         <div className="sidebar-account-card" title={`${user.displayName} (@${user.username}) - ${statusText}`}>
-          <Avatar person={{ id: user.id, name: user.displayName }} size="sm" />
+          <Avatar person={{ avatarPath: user.avatarPath, id: user.id, name: user.displayName }} size="sm" />
           <div className="sidebar-account-meta">
             <strong className="sidebar-account-name">{user.displayName}</strong>
             <span className="sidebar-account-status">

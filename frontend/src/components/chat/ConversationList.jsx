@@ -51,7 +51,7 @@ export default function ConversationList({ items, loading, error, query, onQuery
           <button className={`conv-item${selectedId === item.id ? ' selected' : ''}${item.unreadCount > 0 ? ' has-unread' : ''}`} type="button"
             key={item.id} onClick={() => onSelect(item.id)} aria-current={selectedId === item.id ? 'true' : undefined}
             aria-label={`Mở cuộc trò chuyện với ${item.peer.displayName}`}>
-            <Avatar person={{ id: item.peer.id, name: item.peer.displayName, online: item.peer.isOnline }} />
+            <Avatar person={{ avatarPath: item.peer.avatarPath, id: item.peer.id, name: item.peer.displayName, online: item.peer.isOnline }} />
             <span className="conv-body">
               <span className="conv-row1"><span className="conv-name">{item.peer.displayName}</span>
                 <time className="conv-time" dateTime={activityAt}>{formatActivityTime(activityAt)}</time>

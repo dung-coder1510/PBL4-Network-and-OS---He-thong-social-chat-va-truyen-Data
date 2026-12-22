@@ -29,7 +29,7 @@ function CollapsibleNavigation({ children }) {
 }
 
 function AppShell({ children, currentPage, onLogout, onNavigate, user, loggingOut, theme, onThemeChange }) {
-  const collapsible = ['admin', 'contacts', 'files', 'chat'].includes(currentPage)
+  const collapsible = ['admin', 'contacts', 'files', 'chat', 'settings'].includes(currentPage)
   const sidebar = <Sidebar currentPage={currentPage} onLogout={onLogout} onNavigate={onNavigate}
     user={user} loggingOut={loggingOut} theme={theme} onThemeChange={onThemeChange} />
   return (

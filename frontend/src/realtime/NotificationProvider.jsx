@@ -28,6 +28,7 @@ function fireDesktopNotification(title, body, tag, onSelect) {
       notification.close()
       onSelect?.()
     }
+    return true
   } catch {
     // Bỏ qua nếu trình duyệt/headless không cho tạo Notification.
   }
@@ -122,7 +123,7 @@ export function NotificationProvider({
     try {
       const detail = await conversationsApi.get(latestRef.current.token, conversationId)
       if (detail?.peer) {
-        const person = { id: detail.peer.id, name: detail.peer.displayName, username: detail.peer.username }
+        const person = { id: detail.peer.id, name: detail.peer.displayName, avatarPath: detail.peer.avatarPath, username: detail.peer.username }
         peerCacheRef.current.set(conversationId, person)
         return person
       }
@@ -137,7 +138,7 @@ export function NotificationProvider({
     for (const item of items) {
       if (item?.peer) {
         peerCacheRef.current.set(item.id, {
-          id: item.peer.id, name: item.peer.displayName, username: item.peer.username,
+          id: item.peer.id, name: item.peer.displayName, avatarPath: item.peer.avatarPath, username: item.peer.username,
         })
       }
     }
@@ -190,7 +191,7 @@ export function NotificationProvider({
       for (const item of allItems) {
         if (item.peer) {
           peerCacheRef.current.set(item.id, {
-            id: item.peer.id, name: item.peer.displayName, username: item.peer.username,
+            id: item.peer.id, name: item.peer.displayName, avatarPath: item.peer.avatarPath, username: item.peer.username,
           })
         }
         nextUnread[item.id] = readingVisible && activeId === item.id ? 0 : (item.unreadCount || 0)
@@ -328,12 +329,22 @@ export function NotificationProvider({
   }, [enqueueToast, resolvePeer])
 
   const sendTest = useCallback(() => {
-    const currentSettings = latestRef.current.settings
+    const options = latestRef.current.settings
     const title = 'Thông báo thử nghiệm'
-    const body = 'Hệ thống thông báo của Nối đang hoạt động tốt.'
-    enqueueToast({ kind: 'test', title, body, avatarPerson: null, conversationId: null, target: 'close', durationMs: 4500 })
-    if (currentSettings?.soundEnabled) playNotificationSound('message')
-    if (currentSettings?.desktopEnabled) fireDesktopNotification(title, body, 'pbl4-test')
+    const body = 'Đây là bản xem trước khi có tin nhắn mới.'
+    const sent = []
+    const failed = []
+    if (options.inAppEnabled) {
+      enqueueToast({ kind: 'test', title, body, target: 'close', durationMs: 4500 })
+      sent.push('trong ứng dụng')
+    }
+    if (options.soundEnabled) (playNotificationSound('message') ? sent : failed).push('âm thanh')
+    if (options.desktopEnabled) (fireDesktopNotification(title, body, 'pbl4-test') ? sent : failed).push('trên màn hình')
+    if (!sent.length && !failed.length) return 'Bật ít nhất một loại thông báo để gửi thử.'
+    return [
+      sent.length ? 'Đã gửi thử ' + sent.join(', ') + '.' : '',
+      failed.length ? 'Không thể gửi thử ' + failed.join(', ') + '. Kiểm tra quyền của trình duyệt.' : '',
+    ].filter(Boolean).join(' ')
   }, [enqueueToast])
 
   const totalUnreadMessages = useMemo(() => sumUnreadCounts(unreadByConv), [unreadByConv])

@@ -6,53 +6,17 @@ import SettingsPage from './pages/SettingsPage.jsx'
 import ChatPage from './pages/ChatPage.jsx'
 import ContactsPage from './pages/ContactsPage.jsx'
 import { authApi } from './services/authApi.js'
-import { MAX_FILE_CHANNELS, PARALLEL_CONNECTION_COUNT, V7_CONNECTION_COUNTS } from './services/fileProtocol.js'
-import { RELAY_CONNECTION_COUNTS } from './services/fileRelayProtocol.js'
+import { usePreferences } from './hooks/usePreferences.js'
+import { transferOptions } from './utils/preferences.js'
+import { AvatarProvider } from './components/AvatarProvider.jsx'
 import { ChatRealtimeProvider } from './realtime/ChatRealtimeProvider.jsx'
 import { FileTransferProvider } from './realtime/FileTransferProvider.jsx'
 import { NotificationProvider } from './realtime/NotificationProvider.jsx'
-import { NOTIFICATION_SETTINGS_KEY, readNotificationSettings } from './utils/notificationState.js'
 import FilesPage from './pages/FilesPage.jsx'
 import AdminPage from './pages/AdminPage.jsx'
 import './styles/app.css'
 
 const PAGES = new Set(['chat', 'contacts', 'calls', 'files', 'admin', 'settings'])
-const DEVELOPER_SETTINGS_KEY = 'pbl4-developer-settings'
-const UI_SETTINGS_KEY = 'pbl4-ui-settings'
-
-function readUiSettings() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(UI_SETTINGS_KEY))
-    return {
-      compactMode: saved?.compactMode === true,
-      sendWithEnter: saved?.sendWithEnter !== false,
-    }
-  } catch {
-    return { compactMode: false, sendWithEnter: true }
-  }
-}
-
-function readDeveloperSettings() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(DEVELOPER_SETTINGS_KEY))
-    const count = saved?.fileChannelCount
-    const keepSavedRelay = RELAY_CONNECTION_COUNTS.includes(saved?.relayConnectionCount) &&
-      (!Object.hasOwn(saved ?? {}, 'allowTurnForFiles') || saved?.relayConfigured === true)
-    return { enabled: saved?.enabled === true,
-      fileChannelCount: Number.isInteger(count) && count >= 1 && count <= MAX_FILE_CHANNELS ? count : 1,
-      parallelFileConnections: saved?.parallelFileConnections === true,
-      webrtcConnectionCount: V7_CONNECTION_COUNTS.includes(saved?.webrtcConnectionCount)
-        ? saved.webrtcConnectionCount : PARALLEL_CONNECTION_COUNT,
-      allowTurnForFiles: saved?.allowTurnForFiles === true,
-      relayConfigured: saved?.relayConfigured === true,
-      relayConnectionCount: keepSavedRelay ? saved.relayConnectionCount : 4 }
-  } catch {
-    return { enabled: false, fileChannelCount: 1, parallelFileConnections: false,
-      webrtcConnectionCount: PARALLEL_CONNECTION_COUNT,
-      allowTurnForFiles: false, relayConfigured: false, relayConnectionCount: 4 }
-  }
-}
-
 function readInitialPage() {
   const hashPage = window.location.hash.slice(1)
   return PAGES.has(hashPage) ? hashPage : 'chat'
@@ -60,11 +24,8 @@ function readInitialPage() {
 
 function App() {
   const [page, setPage] = useState(readInitialPage)
-  const [theme, setTheme] = useState(() => localStorage.getItem('pbl4-theme') || 'light')
-  const [uiSettings, setUiSettings] = useState(readUiSettings)
-  const [notificationSettings, setNotificationSettings] = useState(readNotificationSettings)
-  const [developerSettings, setDeveloperSettings] = useState(readDeveloperSettings)
   const [session, setSession] = useState(null)
+  const prefs = usePreferences(session?.user.id)
   const [restoringSession, setRestoringSession] = useState(true)
   const [notice, setNotice] = useState('')
   const [loggingOut, setLoggingOut] = useState(false)
@@ -118,25 +79,6 @@ function App() {
     }
   }, [session, handleAuthError, forceLogout])
 
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme
-    localStorage.setItem('pbl4-theme', theme)
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#18191A' : '#FFFFFF')
-  }, [theme])
-
-  useEffect(() => {
-    document.documentElement.dataset.compact = uiSettings.compactMode ? 'true' : 'false'
-    localStorage.setItem(UI_SETTINGS_KEY, JSON.stringify(uiSettings))
-  }, [uiSettings])
-
-  useEffect(() => {
-    localStorage.setItem(DEVELOPER_SETTINGS_KEY, JSON.stringify(developerSettings))
-  }, [developerSettings])
-
-  useEffect(() => {
-    localStorage.setItem(NOTIFICATION_SETTINGS_KEY, JSON.stringify(notificationSettings))
-  }, [notificationSettings])
-
   const openConversation = useCallback(conversationId => {
     setOpenConversationId(conversationId)
     setPage('chat')
@@ -160,7 +102,8 @@ function App() {
   useEffect(() => {
     let active = true
     const controller = new AbortController()
-    refreshSession(controller.signal)
+    // StrictMode có thể hủy lượt khởi tạo đầu tiên trước khi gửi yêu cầu làm mới.
+    Promise.resolve().then(() => active && refreshSession(controller.signal))
       .catch(() => {})
       .finally(() => {
         if (active) setRestoringSession(false)
@@ -276,32 +219,29 @@ function App() {
   return (
     <ChatRealtimeProvider key={session.sessionId} token={session.accessToken}
       user={session.user} onSessionExpired={handleAuthError}>
+      <AvatarProvider token={session.accessToken}>
       <NotificationProvider token={session.accessToken} user={session.user} currentPage={visiblePage}
-        settings={notificationSettings} onOpenConversation={openConversation}
+        settings={prefs.value.notifications} onOpenConversation={openConversation}
         onOpenFiles={openFiles} onSessionExpired={handleAuthError}>
-      <FileTransferProvider token={session.accessToken} user={session.user} developerMode={developerSettings.enabled}
-        onRelayActivity={relayActivity}
-        preferredChannelCount={developerSettings.enabled ? developerSettings.fileChannelCount : null}
-        relayConnectionCount={developerSettings.enabled ? developerSettings.relayConnectionCount : null}
-        parallelFileConnections={developerSettings.enabled ? developerSettings.parallelFileConnections : null}
-        webrtcConnectionCount={developerSettings.enabled && developerSettings.parallelFileConnections
-          ? developerSettings.webrtcConnectionCount : null}
-        allowTurnForFiles={developerSettings.enabled ? developerSettings.allowTurnForFiles : false}>
+      <FileTransferProvider token={session.accessToken} user={session.user} {...transferOptions(prefs.value.developer)}
+        onRelayActivity={relayActivity}>
       <AppShell currentPage={visiblePage} onLogout={logout} onNavigate={navigate} user={session.user} loggingOut={loggingOut}
-        theme={theme} onThemeChange={setTheme}>
+        theme={prefs.theme} onThemeChange={theme => prefs.update('theme', theme)}>
         {logoutError && <p className="auth-workspace-error" role="alert">{logoutError}</p>}
         {visiblePage === 'settings'
-          ? <SettingsPage onThemeChange={setTheme} theme={theme} user={session.user} token={session.accessToken}
-              uiSettings={uiSettings} onUiSettingsChange={setUiSettings}
-              notificationSettings={notificationSettings} onNotificationSettingsChange={setNotificationSettings}
-              developerSettings={developerSettings} onDeveloperSettingsChange={setDeveloperSettings} />
+          ? <SettingsPage prefs={prefs} user={session.user} token={session.accessToken}
+              onProfileChange={user => setSession(current => current?.sessionId === session.sessionId ? { ...current, user } : current)}
+              onPasswordChange={() => {
+                setSession(null)
+                setNotice('Đã đổi mật khẩu. Hãy đăng nhập lại bằng mật khẩu mới.')
+              }} />
           : visiblePage === 'contacts'
           ? <ContactsPage token={session.accessToken}
               onSessionExpired={handleAuthError}
               onOpenConversation={openConversation} />
           : visiblePage === 'chat'
           ? <ChatPage token={session.accessToken} user={session.user}
-              sendWithEnter={uiSettings.sendWithEnter}
+              sendWithEnter={prefs.value.ui.sendWithEnter}
               initialConversationId={openConversationId}
               onInitialConversationHandled={() => setOpenConversationId(null)}
               onSessionExpired={handleAuthError} />
@@ -316,6 +256,7 @@ function App() {
       </AppShell>
       </FileTransferProvider>
       </NotificationProvider>
+      </AvatarProvider>
     </ChatRealtimeProvider>
   )
 }

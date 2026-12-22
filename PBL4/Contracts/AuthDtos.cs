@@ -35,3 +35,20 @@ public sealed record CurrentUserDto(int Id, string Username, string DisplayName,
 public sealed record AuthSessionDto(string SessionId, string AccessToken,
     DateTimeOffset ExpiresAt, CurrentUserDto User);
 
+
+public sealed class UpdateProfileDto
+{
+    [Required, StringLength(100)]
+    public string DisplayName { get; set; } = "";
+    public byte[]? AvatarRgb { get; set; }
+    public bool RemoveAvatar { get; set; }
+}
+
+public sealed class ChangePasswordDto
+{
+    [Required, StringLength(128)]
+    public string CurrentPassword { get; set; } = "";
+
+    [Required, StringLength(128, MinimumLength = 12, ErrorMessage = "Mật khẩu mới cần từ 12 đến 128 ký tự.")]
+    public string NewPassword { get; set; } = "";
+}

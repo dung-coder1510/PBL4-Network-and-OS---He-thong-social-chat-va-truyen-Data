@@ -37,6 +37,7 @@ export function playNotificationSound(kind = 'message') {
     gain.connect(ctx.destination)
     osc.start(now)
     osc.stop(now + 0.23)
+    return true
   } catch {
     // Bỏ qua khi trình duyệt chặn AudioContext tự động hoặc môi trường headless không hỗ trợ.
   }

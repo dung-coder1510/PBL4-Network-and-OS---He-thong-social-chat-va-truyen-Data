@@ -10,6 +10,8 @@ export const authApi = {
     headers: { 'X-PBL4-Refresh': '1' },
     signal,
   }),
+  updateProfile: (token, body) => request('/users/me', { method: 'PUT', token, body }),
+  changePassword: (token, body) => request('/users/me/password', { method: 'PUT', token, body }),
   getMe: (token, signal) => request('/users/me', { token, signal }),
   logout: token => request('/sessions/current', {
     method: 'DELETE',

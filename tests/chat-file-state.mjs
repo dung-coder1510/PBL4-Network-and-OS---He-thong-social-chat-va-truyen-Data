@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { chatTimeline, fileTypeLabel, formatFileSize, formatTimeDivider, shouldShowTimeDivider } from '../frontend/src/utils/chatTimeline.js'
 import { describeTransferMethod, estimateRemainingMs, fileCategory, formatDuration, shortHash, transferStatusLabel, transferStatusSummary, transferStepIndex } from '../frontend/src/utils/fileDetails.js'
-import { formatDocumentTitle, NOTIFICATION_SETTINGS_KEY, readNotificationSettings, shouldNotifyIncomingMessage, sumUnreadCounts, truncatePreview } from '../frontend/src/utils/notificationState.js'
+import { formatDocumentTitle, normalizeNotifications, shouldNotifyIncomingMessage, sumUnreadCounts, truncatePreview } from '../frontend/src/utils/notificationState.js'
 import { formatUserError } from '../frontend/src/utils/errorMessage.js'
 import { latestConversationActivity, sortConversations, upsertConversationFile } from '../frontend/src/utils/chatState.js'
 import { fileHistory, visibleTransfer } from '../frontend/src/utils/fileHistory.js'
@@ -88,9 +88,9 @@ assert.equal(shortHash('a'.repeat(64)), 'aaaaaaaa…aaaaaaaa')
 assert.ok(transferStatusSummary({ status: 'offered' }, false).includes('Chấp nhận'))
 
 // Notification helpers
-assert.deepEqual(readNotificationSettings({ getItem: () => null }), { inAppEnabled: true, soundEnabled: true, desktopEnabled: false })
+assert.deepEqual(normalizeNotifications(null), { inAppEnabled: true, soundEnabled: true, desktopEnabled: false })
 assert.deepEqual(
-  readNotificationSettings({ getItem: key => (key === NOTIFICATION_SETTINGS_KEY ? '{"inAppEnabled":false,"desktopEnabled":true}' : null) }),
+  normalizeNotifications({inAppEnabled:false,desktopEnabled:true}),
   { inAppEnabled: false, soundEnabled: true, desktopEnabled: true }
 )
 assert.equal(truncatePreview('  Xin   chào\n  mọi người  ', 15), 'Xin chào mọi n…')

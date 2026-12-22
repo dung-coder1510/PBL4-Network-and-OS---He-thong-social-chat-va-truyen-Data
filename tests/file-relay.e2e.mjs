@@ -43,9 +43,9 @@ async function openPair(blockSignalr, relayConnections = 1) {
   const contexts = await Promise.all([browser.newContext(), browser.newContext()])
   for (const context of contexts) {
     await context.addInitScript(instrument)
-    await context.addInitScript(count => localStorage.setItem('pbl4-developer-settings', JSON.stringify({
-      enabled: true, fileChannelCount: 1, parallelFileConnections: false, relayConnectionCount: count,
-    })), relayConnections)
+    await context.addInitScript(({ count, id }) => localStorage.setItem('pbl4-settings:v2:' + id, JSON.stringify({
+      developer: { enabled: true, mode: 'channels', fileChannelCount: 1, relayConnectionCount: count },
+    })), { count: relayConnections, id: run.users[contexts.indexOf(context)].id })
     if (blockSignalr) await context.route(/\/hubs\/chat(?:\/|\?|$)/, route => route.abort())
   }
   const pages = await Promise.all(contexts.map(context => context.newPage()))

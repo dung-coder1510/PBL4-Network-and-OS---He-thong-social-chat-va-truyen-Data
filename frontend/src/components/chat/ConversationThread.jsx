@@ -188,7 +188,7 @@ export default function ConversationThread({ conversation, conversationId, draft
     <section className="thread" aria-label={peer ? `Cuộc trò chuyện với ${peer.displayName}` : 'Nội dung trò chuyện'} aria-busy={loading}>
       <header className="thread-header">
         <button className="icon-btn back-btn" type="button" onClick={onBack} aria-label="Về danh sách cuộc trò chuyện"><Icon name="back" size="ico-sm" /></button>
-        {peer ? <><Avatar person={{ id: peer.id, name: peer.displayName, online: peer.isOnline }} />
+        {peer ? <><Avatar person={{ avatarPath: peer.avatarPath, id: peer.id, name: peer.displayName, online: peer.isOnline }} />
           <div className="thread-person">
             <h2 className="thread-name" title={`@${peer.username}`}>{peer.displayName}</h2>
             <div className="thread-meta">
@@ -230,7 +230,7 @@ export default function ConversationThread({ conversation, conversationId, draft
             {fileHistoryError && <div className="conversation-feedback" role="alert"><p>Chưa tải được lịch sử tệp: {fileHistoryError}</p><button className="btn" type="button" onClick={onRetryHistory}>Thử lại</button></div>}
             {fileHistoryLoading && !timeline.length && <p className="conversation-feedback" role="status">Đang tải lịch sử tệp…</p>}
             {!historyLoading && !fileHistoryLoading && !historyError && !fileHistoryError && !timeline.length && <div className="conversation-welcome conversation-welcome--messages">
-              <Avatar person={{ id: peer.id, name: peer.displayName }} size="xl" />
+              <Avatar person={{ avatarPath: peer.avatarPath, id: peer.id, name: peer.displayName }} size="xl" />
               <h2>{peer.displayName}</h2><p>Chưa có tin nhắn. Bạn gửi lời chào đầu tiên nhé.</p>
             </div>}
             {timeline.map((entry, index) => {
@@ -245,7 +245,7 @@ export default function ConversationThread({ conversation, conversationId, draft
                 return <Fragment key={entry.key}>
                   {divider}
                   <div className={`msg msg--file${self ? ' self' : ''}`}>
-                    {!self && <Avatar person={{ id: peer.id, name: peer.displayName }} size="sm" />}
+                    {!self && <Avatar person={{ avatarPath: peer.avatarPath, id: peer.id, name: peer.displayName }} size="sm" />}
                     <div className="bubble-wrap"><FileMessageCard transfer={transfer} currentUserId={currentUserId} /></div>
                   </div>
                 </Fragment>
@@ -262,7 +262,7 @@ export default function ConversationThread({ conversation, conversationId, draft
                 <div className={`msg${self ? ' self' : ''}${samePrev ? ' msg--cont-prev' : ''}${sameNext ? ' msg--cont-next' : ''}`}>
                   {!self && (sameNext
                     ? <span className="msg-avatar-space" aria-hidden="true" />
-                    : <Avatar person={{ id: peer.id, name: peer.displayName }} size="sm" />)}
+                    : <Avatar person={{ avatarPath: peer.avatarPath, id: peer.id, name: peer.displayName }} size="sm" />)}
                   <div className="bubble-wrap">
                     <div className="bubble">{message.content}</div>
                     <div className="msg-meta">

@@ -1,6 +1,5 @@
 // Logic chuẩn hóa cài đặt thông báo, đếm chưa đọc, tiêu đề tab và quyết định phát thông báo.
 
-export const NOTIFICATION_SETTINGS_KEY = 'pbl4-notification-settings'
 export const BASE_DOCUMENT_TITLE = 'Nối — PBL4 Realtime P2P'
 
 export const DEFAULT_NOTIFICATION_SETTINGS = {
@@ -9,18 +8,11 @@ export const DEFAULT_NOTIFICATION_SETTINGS = {
   desktopEnabled: false,
 }
 
-/** Đọc và chuẩn hóa tùy chọn thông báo từ localStorage. */
-export function readNotificationSettings(storage = globalThis.localStorage) {
-  try {
-    const raw = storage?.getItem(NOTIFICATION_SETTINGS_KEY)
-    const saved = raw ? JSON.parse(raw) : null
-    return {
-      inAppEnabled: saved?.inAppEnabled !== false,
-      soundEnabled: saved?.soundEnabled !== false,
-      desktopEnabled: saved?.desktopEnabled === true,
-    }
-  } catch {
-    return { ...DEFAULT_NOTIFICATION_SETTINGS }
+export function normalizeNotifications(saved) {
+  return {
+    inAppEnabled: saved?.inAppEnabled !== false,
+    soundEnabled: saved?.soundEnabled !== false,
+    desktopEnabled: saved?.desktopEnabled === true,
   }
 }
 

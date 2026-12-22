@@ -16,7 +16,7 @@ namespace PBL4.Controllers;
 
 [ApiController]
 [Route("api/v1/users")]
-public sealed class UsersController(AppDbContext db, PasswordService passwords,
+public sealed partial class UsersController(AppDbContext db, PasswordService passwords,
     PresenceTracker presence, SystemSettingsService settings) : ControllerBase
 {
     /// <summary>Tìm tối đa 20 người đang hoạt động; bỏ qua chính mình. Không trả toàn bộ danh bạ khi query rỗng.</summary>

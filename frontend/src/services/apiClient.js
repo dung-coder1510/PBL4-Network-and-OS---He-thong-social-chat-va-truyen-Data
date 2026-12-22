@@ -60,3 +60,12 @@ export async function requestFileContent(path, { method = 'GET', body, token, si
   }
   return response
 }
+
+export async function requestAvatar(path, token, signal) {
+  if (!/^avatars\/[0-9a-f]{32}\.png$/.test(path)) throw new Error('Ảnh không hợp lệ.')
+  const response = await fetch(API_BASE + '/users/' + path, {
+    headers: { Authorization: 'Bearer ' + token }, signal,
+  })
+  if (!response.ok || response.headers.get('content-type') !== 'image/png') throw new Error('Ảnh không khả dụng.')
+  return response.blob()
+}

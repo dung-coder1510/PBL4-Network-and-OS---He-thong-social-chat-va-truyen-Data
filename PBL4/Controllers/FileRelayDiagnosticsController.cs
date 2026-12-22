@@ -12,7 +12,7 @@ namespace PBL4.Controllers;
 public sealed class FileRelayDiagnosticsController : ControllerBase
 {
     public const int SampleBytes = 110_000_000;
-    private static readonly SemaphoreSlim Capacity = new(2, 2);
+    private static readonly SemaphoreSlim Capacity = new(4, 4);
 
     // Đọc rồi bỏ từng khối, đo riêng chặng tải lên mà không phụ thuộc tốc độ của người nhận.
     [HttpPut, RequestSizeLimit(SampleBytes)]

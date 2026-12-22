@@ -1,3 +1,5 @@
+import { useAvatar } from '../hooks/useAvatar.js'
+
 const AVATAR_COLORS = ['blue', 'indigo', 'green', 'rose', 'amber', 'violet']
 
 function pickAvatarColor(person) {
@@ -15,6 +17,7 @@ function initials(name) {
 }
 
 function Avatar({ person, size = '' }) {
+  const url = useAvatar(person?.avatarPath)
   const classes = [
     'avatar',
     `avatar--${pickAvatarColor(person)}`,
@@ -24,7 +27,7 @@ function Avatar({ person, size = '' }) {
 
   return (
     <span className={classes} aria-hidden="true">
-      {initials(person?.name)}
+      {url ? <img src={url} alt="" /> : initials(person?.name)}
       {person?.online ? <span className="presence-dot" /> : null}
     </span>
   )

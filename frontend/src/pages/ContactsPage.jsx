@@ -156,7 +156,7 @@ export default function ContactsPage({ token, onSessionExpired, onOpenConversati
           const { user } = contact
           return <div className="contact-list-item" key={user.id}>
             <div className="contact-info-col">
-              <Avatar person={{ id: user.id, name: user.displayName, online: user.isOnline }} />
+              <Avatar person={{ avatarPath: user.avatarPath, id: user.id, name: user.displayName, online: user.isOnline }} />
               <div className="contact-meta">
                 <span className="contact-name" title={contact.alias || user.displayName}>{contact.alias || user.displayName}</span>
                 <div className="contact-subline">

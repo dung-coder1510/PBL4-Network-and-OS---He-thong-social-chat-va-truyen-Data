@@ -1,5 +1,13 @@
 .aw-journal .aw-section-heading h2 { font-size: 18px; }
 .aw-journal .aw-audit-bar { gap: 10px; }
+
+/* Giữ bộ lọc ổn định khi chuyển giữa các lựa chọn dài, ngắn. */
+@supports (appearance: base-select) {
+  .aw-inline-select select { min-width: 140px; }
+  .aw-journal .aw-audit-bar > select { min-width: 194px; }
+  .aw-transfer-filters > select { width: 182px; }
+  .aw-user-filters select { width: 168px; }
+}
 .aw-journal .aw-audit-bar .aw-search { flex: 2 1 200px; max-width: none; }
 .aw-applied-filters { overflow-wrap: anywhere; margin-top: 10px; }
 .aw-journal .aw-audit-date-row label { flex: 1 1 180px; flex-direction: column; align-items: stretch; min-width: 0; }
@@ -370,7 +378,7 @@
 }
 @container (max-width: 970px) {
   .aw-user-filters .aw-pills { display: none; }
-  .aw-user-filters select { display: block; min-width: 0; height: 38px; }
+  .aw-user-filters select { display: flex; min-width: 0; height: 38px; }
   .aw-user-filters .aw-search { max-width: none; }
   .aw-table-wrap .aw-accounts-table :is(td,th) { padding-inline: 10px; }
 }

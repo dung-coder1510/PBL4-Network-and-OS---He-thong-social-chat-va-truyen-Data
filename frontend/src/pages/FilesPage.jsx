@@ -323,7 +323,7 @@ export default function FilesPage({ token, user, onSessionExpired, onOpenConvers
                   </td>
                   <td>
                     <div className="files-peer-cell">
-                      <Avatar person={{ id: peerId, name: peerName }} size="sm" />
+                      <Avatar person={{ id: peerId, name: peerName, avatarPath: conversation?.peer.avatarPath }} size="sm" />
                       <div className="files-peer-meta">
                         {onOpenConversation && transfer.conversationId ?
                           <button type="button" className="files-peer-name" title={`Mở cuộc trò chuyện với ${peerName}`}

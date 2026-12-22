@@ -68,22 +68,19 @@ async function openConversation(page, peerIndex) {
 }
 async function reloadSender(page) {
   await page.reload({ waitUntil: 'networkidle' })
-  await page.getByLabel('Tên đăng nhập').fill(run.names[0])
-  await page.getByLabel('Mật khẩu').fill(run.password)
-  await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click()
+  await page.locator('.app-shell').waitFor()
   await openConversation(page, 1)
 }
 async function settings(page, count, parallel = false, enabled = true, webrtcCount = null) {
   await page.goto(origin + '/#settings', { waitUntil: 'networkidle' })
   await page.getByRole('button', { name: /^Nhà phát triển/ }).click()
-  const developer = page.getByRole('switch', { name: 'Kích hoạt chế độ nhà phát triển' })
+  const developer = page.getByRole('switch', { name: 'Hiện thông số truyền tệp' })
   if ((await developer.getAttribute('aria-checked') === 'true') !== enabled) await developer.click()
+  await page.getByLabel('Chế độ WebRTC').selectOption(enabled ? (parallel ? 'connections' : 'channels') : 'auto')
   if (enabled) {
-    const multiple = page.getByRole('switch', { name: 'Dùng hai kết nối WebRTC riêng' })
-    if ((await multiple.getAttribute('aria-checked') === 'true') !== parallel) await multiple.click()
     if (parallel && webrtcCount !== null)
       await page.getByLabel('Số kết nối WebRTC').selectOption(String(webrtcCount))
-    if (!parallel) await page.getByLabel('Số kênh truyền file').selectOption(String(count))
+    if (!parallel) await page.getByLabel('Số kênh truyền tệp').selectOption(String(count))
   }
   await page.goto(origin + '/#chat', { waitUntil: 'networkidle' })
   await openConversation(page, 1)
@@ -112,10 +109,12 @@ try {
     browser.newContext({ viewport: { width: 1365, height: 900 } })])
   for (const context of contexts) {
     await context.addInitScript(instrument)
-    await context.addInitScript(() => {
-      if (!localStorage.getItem('pbl4-developer-settings'))
-        localStorage.setItem('pbl4-developer-settings', JSON.stringify({ enabled: true, fileChannelCount: 1 }))
-    })
+    await context.addInitScript(id => {
+      const key = 'pbl4-settings:v2:' + id
+      if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({
+        developer: { enabled: true, mode: 'channels', fileChannelCount: 1 },
+      }))
+    }, run.users[contexts.indexOf(context)].id)
   }
   const pages = await Promise.all(contexts.map(context => context.newPage()))
   for (let index = 0; index < pages.length; index++) {
@@ -258,7 +257,7 @@ try {
 
   await a.goto(origin + '/#settings', { waitUntil: 'networkidle' })
   await a.getByRole('button', { name: /^Nhà phát triển/ }).click()
-  const turnSwitch = a.getByRole('switch', { name: 'Cho phép chuyển tiếp qua TURN cho truyền file' })
+  const turnSwitch = a.getByRole('switch', { name: 'Cho phép chuyển tiếp qua TURN' })
   assert.equal(await turnSwitch.getAttribute('aria-checked'), 'false')
   await turnSwitch.click()
   assert.equal(await turnSwitch.getAttribute('aria-checked'), 'true')
