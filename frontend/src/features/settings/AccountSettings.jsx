@@ -74,7 +74,7 @@ function ProfileForm({ token, user, onProfileChange }) {
         <Avatar person={{ id: user.id, name: user.displayName, avatarPath: remove ? null : user.avatarPath }} size="xl" />}
       <div>
         <strong>{user.displayName}</strong>
-        <p>@{user.username} · {user.role === 'Admin' ? 'Quản trị viên' : 'Người dùng'}</p>
+        <p>@{user.username}{user.role === 'Admin' && ' · Quản trị viên'}</p>
       </div>
     </div>
     <div className="prefs-actions">
@@ -86,7 +86,7 @@ function ProfileForm({ token, user, onProfileChange }) {
       {(photo || (user.avatarPath && !remove)) && <button type="button" className="btn btn--ghost"
         disabled={busy} onClick={() => { setPhoto(null); setRemove(Boolean(user.avatarPath)); setError(''); setSaved(false) }}>Gỡ ảnh</button>}
     </div>
-    <p>Ảnh JPG, PNG hoặc WebP tối đa 5 MB. Ảnh được cắt vuông từ giữa.</p>
+    <p>Ảnh JPG, PNG hoặc WebP tối đa 5 MB.</p>
     <div className="form-field">
       <label htmlFor="display-name">Tên hiển thị</label>
       <input id="display-name" value={name} required maxLength={100} autoComplete="nickname" disabled={busy}
