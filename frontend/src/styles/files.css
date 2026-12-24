@@ -502,7 +502,6 @@
 }
 .file-detail-time-label { color: var(--text-3); white-space: nowrap; }
 .file-detail-time-note { display: block; margin-top: 3px; font-size: 12px; color: var(--text-2); }
-.file-detail-rtc { padding-top: 2px; }
 
 .file-detail-footer {
   display: flex;
@@ -529,15 +528,29 @@
 .file-warning-name { overflow-wrap: anywhere; }
 .file-warning-dialog footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
 
-.file-rtc-info { min-width: 0; overflow-wrap: anywhere; }
-.file-rtc-diagnostics { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border-soft); font-size: 12px; line-height: 1.5; color: var(--text-2); }
-.file-rtc-diagnostics summary { cursor: pointer; font-weight: 600; color: var(--text); }
-.file-rtc-diagnostics dl { margin: 8px 0; display: grid; gap: 6px; }
-.file-rtc-diagnostics dl > div { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-bottom: 4px; border-bottom: 1px solid var(--border-soft); }
-.file-rtc-diagnostics dl > div:last-child { border-bottom: 0; padding-bottom: 0; }
-.file-rtc-diagnostics dt { font-weight: 600; color: var(--text); }
-.file-rtc-diagnostics dd { margin: 0; font-variant-numeric: tabular-nums; }
-.file-rtc-diagnostics p { margin: 8px 0 0; }
+.transfer-stats { min-width: 0; overflow-wrap: anywhere; container-type: inline-size; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border-soft); font-size: 12px; line-height: 1.5; color: var(--text-2); }
+.transfer-stats summary { cursor: pointer; font-weight: 600; color: var(--text); }
+.transfer-stats dl { margin: 8px 0; display: grid; gap: 6px; }
+.transfer-stats dl > div { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-bottom: 4px; border-bottom: 1px solid var(--border-soft); }
+.transfer-stats dl > div:last-child { border-bottom: 0; padding-bottom: 0; }
+.transfer-stats dt { font-weight: 600; color: var(--text); }
+.transfer-stats dd { margin: 0; font-variant-numeric: tabular-nums; }
+.transfer-stats p { margin: 8px 0 0; }
+.transfer-stats summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; border-radius: 3px; }
+.transfer-stats summary small { font-size: 11px; font-weight: 400; }
+.transfer-stats h4 { margin: 10px 0 0; font-size: inherit; font-weight: 600; color: var(--text); }
+.transfer-stats table { margin: 8px 0; text-align: right; white-space: normal; font-variant-numeric: tabular-nums; }
+.transfer-stats th, .transfer-stats td { font-size: inherit; padding: 4px 0; border-bottom: 1px solid var(--border-soft); }
+.transfer-stats th { color: var(--text); background: transparent; font-weight: 600; }
+.transfer-stats th:first-child { text-align: left; }
+.transfer-stats th:nth-child(2), .transfer-stats td:nth-child(2) { text-align: center; }
+.transfer-stats tbody tr:hover td { background: transparent; }
+.transfer-stats tbody tr:last-child th { border-bottom: 0; }
+.transfer-stats tbody small { display: block; font-size: 10px; }
+@container (max-width: 265px) {
+  .transfer-stats table { font-size: 11px; }
+  .transfer-stats summary small { font-size: 10px; }
+}
 
 @media (max-width: 1080px) {
   .file-send { grid-template-columns: minmax(190px, 240px) minmax(0, 1fr); }

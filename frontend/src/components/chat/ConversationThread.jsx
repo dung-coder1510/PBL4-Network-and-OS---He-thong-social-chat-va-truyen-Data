@@ -182,7 +182,7 @@ export default function ConversationThread({ conversation, conversationId, draft
   const route = textState?.route
   const routeLabel = connectionState !== 'connected' ? 'Mất kết nối'
     : developerMode ? textRouteLabel(textState)
-      : route === 'direct' ? 'Trực tiếp' : route === 'webrtc' ? 'Đã kết nối' : 'Qua máy chủ'
+    : route === 'direct' ? 'Nhắn tin trực tiếp' : route === 'webrtc' ? 'Đã kết nối' : 'Nhắn tin qua máy chủ'
 
   return (
     <section className="thread" aria-label={peer ? `Cuộc trò chuyện với ${peer.displayName}` : 'Nội dung trò chuyện'} aria-busy={loading}>

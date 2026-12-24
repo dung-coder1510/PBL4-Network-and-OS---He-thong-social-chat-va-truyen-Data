@@ -666,9 +666,10 @@ public sealed partial class FileTransferService(IServiceScopeFactory scopes,
         Convert.ToBase64String(transfer.RowVersion), endpoints?.Sender, endpoints?.Receiver,
         endpoints?.SupportedProtocols ?? ["file-v1"],
         endpoints?.ProtocolVersion, endpoints?.ChannelCount ?? 1, endpoints?.RequestedChannelCount ?? 1,
-        endpoints?.Relay is null ? null : "https", endpoints?.Relay?.ReceiverReady ?? false,
-        endpoints?.Relay?.ForwardedBytes ?? 0, endpoints?.Relay?.ConnectionCount ?? 1,
-        endpoints?.Relay?.Mode, endpoints?.Relay?.PartBytes, endpoints?.AllowTurn ?? false);
+        endpoints?.Relay is not null || transfer.Transport == "https" ? "https" : null, endpoints?.Relay?.ReceiverReady ?? false,
+        endpoints?.Relay?.ForwardedBytes ?? transfer.RelayBytes ?? 0, endpoints?.Relay?.ConnectionCount ?? 1,
+        endpoints?.Relay?.Mode, endpoints?.Relay?.PartBytes, endpoints?.AllowTurn ?? false,
+        endpoints?.Relay?.PartStore?.UploadedBytes);
 
     private static long ParseId(string value) =>
         long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id > 0

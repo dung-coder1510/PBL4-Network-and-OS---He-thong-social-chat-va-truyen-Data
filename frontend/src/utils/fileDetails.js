@@ -1,4 +1,6 @@
-// Phân nhóm loại tệp và mô tả trạng thái/cách thức truyền theo ngôn ngữ thân thiện với người dùng.
+import { formatFileSize } from './chatTimeline.js'
+
+export const formatTransferSize = bytes => formatFileSize(bytes).replace('.', ',')
 
 export const FILE_CATEGORY_OPTIONS = [
   ['all', 'Mọi loại'],
@@ -100,26 +102,28 @@ export function transferStatusSummary(transfer, sending) {
 }
 
 /** Mô tả cách thức gửi/nhận đang áp dụng cho tệp. */
-export function describeTransferMethod(transfer) {
+export function describeTransferMethod(transfer, detailed = true) {
   if (!transfer) return ''
   if (transfer.transport === 'https') {
-    return transfer.relayConnectionCount > 1
-      ? `Qua máy chủ (HTTPS - ${transfer.relayConnectionCount} kết nối)`
-      : 'Qua máy chủ (HTTPS)'
+    const stats = transfer.relayDiagnostics
+    const count = stats?.connections ?? transfer.relayConnectionCount
+    if (!detailed || !(count > 1)) return 'HTTPS'
+    return (stats?.multipart ?? transfer.relayMode === 'multipart')
+      ? `HTTPS | Tối đa ${count} phần song song`
+      : `HTTPS | ${count} luồng tải lên`
   }
 
-  const connections = transfer.rtcDiagnostics?.connections
-  let base = 'Trực tiếp WebRTC (P2P)'
-  if (Array.isArray(connections) && connections.length > 0) {
-    const routes = [...new Set(connections.map(item => item.route))]
-    if (routes.some(route => route === 'turn')) base = 'WebRTC qua chuyển tiếp (TURN)'
-    else if (routes.every(route => route === 'direct')) base = 'Trực tiếp WebRTC (P2P)'
-  }
-
+  const routes = new Set(transfer.rtcDiagnostics?.connections?.map(item => item.route))
+  const base = routes.size === 1 && routes.has('direct') ? 'WebRTC trực tiếp'
+    : routes.size === 1 && routes.has('turn') ? 'WebRTC (TURN)' : 'WebRTC'
+  if (!detailed) return base
   const parts = [base]
-  if (transfer.acceptedAt && transfer.channelCount > 1) parts.push(`${transfer.channelCount} kênh`)
+  if (transfer.acceptedAt && transfer.channelCount > 1) {
+    const separate = ['file-v6', 'file-v7'].includes(transfer.protocolVersion)
+    parts.push(`${transfer.channelCount} ${separate ? 'kết nối riêng' : 'kênh'}`)
+  }
   if (transfer.protocolVersion === 'file-v7') parts.push('v7')
-  return parts.join(' - ')
+  return parts.join(' | ')
 }
 
 /** Trả về bước tiến trình (0..2) hoặc -1 nếu phiên kết thúc không thành công. */

@@ -31,16 +31,19 @@ export function readFileRtcStats(report, sending, previous) {
 // PeerConnection. Dừng vòng đo trước khi đóng peer hoặc chuyển sang HTTPS.
 export function monitorFileRtc({ connections, sending, signal, onUpdate }) {
   let timer
+  let inFlight
   let stopped = false
   const previous = new Array(connections.length)
-  const stop = () => {
+  const stop = (takeFinalSample = false) => {
+    if (stopped) return
     stopped = true
     clearTimeout(timer)
     signal.removeEventListener('abort', stop)
+    // Tệp nhỏ có thể kết thúc trước lượt đo thứ hai. Không chờ kết quả để đóng kênh.
+    if (takeFinalSample === true && !signal.aborted) return inFlight ?? readConnections()
   }
-  async function sample() {
-    if (stopped || signal.aborted) return
-    const results = await Promise.all(connections.map(async ({ pc }, index) => {
+  function readConnections() {
+    return Promise.all(connections.map(async ({ pc }, index) => {
       try {
         const result = readFileRtcStats(await pc.getStats(), sending, previous[index])
         previous[index] = result.sample
@@ -50,9 +53,15 @@ export function monitorFileRtc({ connections, sending, signal, onUpdate }) {
         return { route: 'webrtc', protocol: null, relayProtocol: null, roundTripMs: null, bytesPerSecond: null }
       }
     }))
+  }
+  async function sample() {
+    if (stopped || signal.aborted) return
+    inFlight = readConnections()
+    const results = await inFlight
+    inFlight = null
     if (stopped || signal.aborted) return
     onUpdate(results)
-    timer = setTimeout(sample, 1000)
+    if (!stopped) timer = setTimeout(sample, 1000)
   }
   signal.addEventListener('abort', stop, { once: true })
   void sample()

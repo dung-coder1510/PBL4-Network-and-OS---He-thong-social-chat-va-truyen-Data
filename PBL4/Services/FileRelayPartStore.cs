@@ -30,6 +30,7 @@ internal sealed class FileRelayPartStore : IDisposable
     private readonly string?[] partHashes;
     private int windowBase;
     private int ackedCount;
+    private long uploadedBytes;
     private long bufferedBytes;
     private int bufferedParts;
     private bool disposed;
@@ -37,6 +38,7 @@ internal sealed class FileRelayPartStore : IDisposable
     public long FileSize { get; }
     public int PartBytes { get; }
     public int TotalParts { get; }
+    public long UploadedBytes { get { lock (sync) return uploadedBytes; } }
     public long BufferedBytes { get { lock (sync) return bufferedBytes; } }
     public int BufferedParts { get { lock (sync) return bufferedParts; } }
     public Task AllAckedTask => allAcked.Task;
@@ -142,6 +144,7 @@ internal sealed class FileRelayPartStore : IDisposable
                 }
                 partHashes[partIndex] = normalizedHash;
                 slots[partIndex] = slot;
+                uploadedBytes += slot.Length;
                 bufferedBytes += slot.Length;
                 bufferedParts++;
                 var globalNow = Interlocked.Add(ref globalBufferedBytes, slot.Length);

@@ -79,7 +79,7 @@ export async function withRelayRetry(operation, signal, maxAttempts = RELAY_RETR
 
 export async function uploadMultipartRelay({ file, partBytes = RELAY_PART_BYTES,
   connectionCount = DEFAULT_MULTIPART_CONNECTIONS, precomputedSha256Hex = null,
-  signal, putPart, finalizeHash, onProgress = () => {} }) {
+  signal, putPart, finalizeHash, onProgress = () => {}, metrics }) {
   signal?.throwIfAborted()
   const totalParts = file.size === 0 ? 0 : Math.ceil(file.size / partBytes)
   const hasher = precomputedSha256Hex === null ? createOrderedFileHasher(totalParts) : null
@@ -94,11 +94,14 @@ export async function uploadMultipartRelay({ file, partBytes = RELAY_PART_BYTES,
         if (partIndex >= totalParts) break
         const offset = partIndex * partBytes
         const end = Math.min(file.size, offset + partBytes)
-        const uploadedBuffer = await withRelayRetry(async () => {
+        const uploadedBuffer = await withRelayRetry(async attempt => {
+          if (attempt) metrics?.retry()
           const buffer = await file.slice(offset, end).arrayBuffer()
           signal?.throwIfAborted()
           const partSha256 = await sha256ArrayBuffer(buffer)
+          const start = performance.now()
           await putPart(partIndex, buffer, partSha256)
+          metrics?.partCompleted(performance.now() - start)
           return buffer
         }, signal)
         hasher?.push(partIndex, uploadedBuffer)
@@ -119,7 +122,7 @@ export async function uploadMultipartRelay({ file, partBytes = RELAY_PART_BYTES,
 
 export async function downloadMultipartRelay({ fileSizeBytes, partBytes = RELAY_PART_BYTES,
   connectionCount = DEFAULT_MULTIPART_CONNECTIONS, disk, signal, getPart, ackParts,
-  fetchHash, onProgress = () => {} }) {
+  fetchHash, onProgress = () => {}, metrics }) {
   signal?.throwIfAborted()
   const totalParts = fileSizeBytes === 0 ? 0 : Math.ceil(fileSizeBytes / partBytes)
   let nextPart = 0
@@ -144,13 +147,16 @@ export async function downloadMultipartRelay({ fileSizeBytes, partBytes = RELAY_
         const position = partIndex * partBytes
         const expectedLength = Math.min(partBytes, fileSizeBytes - position)
         const ackForRequest = pendingAck
-        const buffer = await withRelayRetry(async () => {
+        const buffer = await withRelayRetry(async attempt => {
+          if (attempt) metrics?.retry()
           partialBytes.set(workerId, 0)
           onProgress(totalDownloaded())
+          const start = performance.now()
           const { buffer: payload, sha256Hex } = await getPart(partIndex, ackForRequest, delta => {
             partialBytes.set(workerId, (partialBytes.get(workerId) || 0) + delta)
             onProgress(totalDownloaded())
           })
+          const elapsed = performance.now() - start
           signal?.throwIfAborted()
           if (!payload || payload.byteLength !== expectedLength) {
             throw Object.assign(new Error('Mảnh tệp tải về thiếu dữ liệu.'), { partHashMismatch: true })
@@ -158,6 +164,7 @@ export async function downloadMultipartRelay({ fileSizeBytes, partBytes = RELAY_
           if (!sha256Hex || await sha256ArrayBuffer(payload) !== sha256Hex.toLowerCase()) {
             throw Object.assign(new Error('SHA-256 của mảnh tệp không khớp.'), { partHashMismatch: true })
           }
+          metrics?.partCompleted(elapsed)
           return payload
         }, signal)
         partialBytes.set(workerId, 0)

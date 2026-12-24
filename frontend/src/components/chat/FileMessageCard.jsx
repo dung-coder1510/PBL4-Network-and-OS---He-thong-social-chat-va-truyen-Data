@@ -3,11 +3,12 @@ import Icon from '../Icon.jsx'
 import { useFileTransfers } from '../../realtime/fileTransferContext.js'
 import { isFileActive } from '../../services/fileTransfers.js'
 import { canSaveFile } from '../../services/fileStorage.js'
-import { HIGH_SPEED_PROTOCOL, LEGACY_MAX_FILE_BYTES, PARALLEL_CONNECTIONS_PROTOCOL } from '../../services/fileProtocol.js'
+import { LEGACY_MAX_FILE_BYTES } from '../../services/fileProtocol.js'
 import { localFileStatus } from '../../services/fileTransferState.js'
-import { fileTypeLabel, formatFileSize } from '../../utils/chatTimeline.js'
+import { fileTypeLabel } from '../../utils/chatTimeline.js'
 import { formatUserError } from '../../utils/errorMessage.js'
-import FileRtcDiagnostics from '../files/FileRtcDiagnostics.jsx'
+import { describeTransferMethod, formatTransferSize as size } from '../../utils/fileDetails.js'
+import FileTransferDiagnostics from '../files/FileTransferDiagnostics.jsx'
 
 // Mot the duy nhat cho moi TransferId; dung lai controller P2P cua trang Tep.
 export default function FileMessageCard({ transfer, currentUserId }) {
@@ -52,28 +53,20 @@ export default function FileMessageCard({ transfer, currentUserId }) {
       <span className={`file-message-icon type-${type.toLowerCase()}`} aria-hidden="true">{type}</span>
       <div className="file-message-info">
         <strong className="file-message-name" title={transfer.fileName}>{transfer.fileName}</strong>
-        <span className="file-message-size">{formatFileSize(transfer.fileSizeBytes)}</span>
-        {relay && <span className="file-message-size">Qua máy chủ</span>}
+        <span className="file-message-size">{size(transfer.fileSizeBytes)}</span>
       </div>
     </div>
     {active && transfer.transferredBytes !== undefined && <div className="file-message-progress">
       <progress value={progress} max={transfer.fileSizeBytes || 1} aria-label={`Tiến độ ${transfer.fileName}`} />
-      <span>{percent}% - {formatFileSize(progress)} / {formatFileSize(transfer.fileSizeBytes)}
-        {transfer.bytesPerSecond > 0 ? ` - ${formatFileSize(transfer.bytesPerSecond)}/s` : ''}</span>
+      <span>{percent}% | {size(progress)} / {size(transfer.fileSizeBytes)}
+        {transfer.bytesPerSecond > 0 ? ` | ${size(transfer.bytesPerSecond)}/s` : ''}</span>
     </div>}
-    {!relay && files.developerMode && transfer.acceptedAt && transfer.channelCount > 0 && <p className="file-message-hint">
-      {transfer.protocolVersion === PARALLEL_CONNECTIONS_PROTOCOL ||
-        (transfer.protocolVersion === HIGH_SPEED_PROTOCOL && transfer.channelCount > 1)
-        ? `${transfer.channelCount} kết nối riêng` : `${transfer.channelCount} kênh`}
-      {transfer.protocolVersion === HIGH_SPEED_PROTOCOL ? ' - v7' : ''}
-      {!active && (transfer.averageBytesPerSecond || transfer.bytesPerSecond) > 0
-        ? ` - ${formatFileSize(transfer.averageBytesPerSecond || transfer.bytesPerSecond)}/s` : ''}
+    {(relay || transfer.rtcDiagnostics || transfer.protocolVersion) && <p className="file-message-hint">
+      Tệp qua {describeTransferMethod(transfer, files.developerMode)}
+      {!relay && !active && files.developerMode && transfer.averageBytesPerSecond > 0 &&
+        ` | TB ${size(transfer.averageBytesPerSecond)}/s`}
     </p>}
-    {relay && files.developerMode && transfer.relayConnectionCount > 1 &&
-      <p className="file-message-hint">{transfer.relayMode === 'multipart'
-        ? `${transfer.relayConnectionCount} kết nối HTTPS (tải lên & xuống)`
-        : `${transfer.relayConnectionCount} kết nối tải lên HTTPS`}</p>}
-    {!relay && <FileRtcDiagnostics stats={transfer.rtcDiagnostics} developerMode={files.developerMode} />}
+    {files.developerMode && <FileTransferDiagnostics transfer={transfer} sending={sending} active={active} />}
     {active && !canRespond && !ownEndpoint && <p className="file-message-hint">Đang xử lý ở tab khác.</p>}
     {transfer.savedLocally && <p className="file-message-hint">Đã lưu thành {transfer.savedName}.</p>}
     {transfer.status === 'completed' && !sending && !transfer.downloadUrl && !transfer.savedLocally &&

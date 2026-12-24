@@ -180,7 +180,7 @@ try {
 
   await chooseRelayFile(a, source)
   const incoming = card(b, name)
-  await incoming.getByText('Qua máy chủ', { exact: true }).waitFor()
+  await incoming.getByText(/^Tệp qua HTTPS/).waitFor()
   await b.evaluate(() => { window.__holdWriter = true })
   await incoming.getByRole('button', { name: 'Nhận file', exact: true }).click()
   try {

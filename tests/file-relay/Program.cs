@@ -156,6 +156,7 @@ using (var global = new SemaphoreSlim(8, 8))
     }
     catch (InvalidOperationException ex) when (ex.Message == "PART_HASH_CONFLICT") { conflictCaught = true; }
     if (!conflictCaught) throw new Exception("Conflicting part hash was not rejected.");
+    if (store.UploadedBytes != 7L * partBytes) throw new Exception("An ACK or retry changed the upload total.");
 
     // Ack part 1 so window advances to [2..7], then test corrupt hash on part 7
     using (var lease1 = await store.RentPartAsync(1, null, null, partTimeout.Token))
@@ -194,6 +195,7 @@ using (var global = new SemaphoreSlim(8, 8))
     }
     store.AckParts([store.TotalParts - 1]);
     await store.AllAckedTask.WaitAsync(partTimeout.Token);
+    if (store.UploadedBytes != totalSize) throw new Exception("Upload total must include the short final part once.");
     store.Dispose();
     if (global.CurrentCount != 8) throw new Exception($"Expected all 8 global slots released, got {global.CurrentCount}");
 }

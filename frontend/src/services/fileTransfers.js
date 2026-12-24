@@ -16,6 +16,7 @@ import {
 import { streamResponseToDisk } from './fileRelayStream.js'
 import { MAX_FILE_WINDOW } from './fileFlowControl.js'
 import { monitorFileRtc } from './fileRtcDiagnostics.js'
+import { createRelayMetrics } from './fileRelayMetrics.js'
 import { createTransferRate } from './fileTransferRate.js'
 
 export const isFileActive = transfer => !!transfer && ['offered', 'accepted', 'transferring'].includes(transfer.status)
@@ -36,6 +37,7 @@ export function createFileTransfers({ connection: initialConnection, token, user
   const accepting = new Set()
   const observations = new Map()
   const relayJobs = new Map()
+  const relayMetrics = new Map()
   const switching = new Set()
   // Báo cáo giám sát không chặn truyền file. Giới hạn cả tần suất và request đang chờ;
   // không gửi exception thô, SDP hoặc nội dung file. Backend xác thực endpoint độc lập.
@@ -99,7 +101,17 @@ export function createFileTransfers({ connection: initialConnection, token, user
       transfers.set(id, { ...current, rtcDiagnostics: { ...current.rtcDiagnostics,
         ...(peer.sender?.diagnostics() || peer.streamReceiver?.diagnostics()) } })
     peers.delete(id)
-    peer.stopDiagnostics?.()
+    const missingRate = current?.rtcDiagnostics?.connections.some(item => item.bytesPerSecond == null)
+    const finalSample = peer.stopDiagnostics?.(!disposed && !isFileActive(current) && missingRate)
+    if (finalSample) void finalSample.then(results => {
+      const transfer = transfers.get(id)
+      const stats = transfer?.rtcDiagnostics
+      if (disposed || !stats || transfer.transport === 'https' || isFileActive(transfer)) return
+      const connections = stats.connections.map((item, i) =>
+        item.bytesPerSecond == null && results[i]?.bytesPerSecond != null ? results[i] : item)
+      transfers.set(id, { ...transfer, rtcDiagnostics: { ...stats, connections } })
+      emit()
+    })
     clearTimeout(peer.timeout)
     clearTimeout(peer.closeTimeout)
     peer.abort.abort()
@@ -174,6 +186,8 @@ export function createFileTransfers({ connection: initialConnection, token, user
         method: 'POST', body: { transferId: id, expectedVersion: current.version }, token: currentToken, signal,
       })
       job.active = true
+      job.startedAt = performance.now()
+      relayMetrics.set(id, createRelayMetrics(result.transfer, false, job.startedAt))
       relayActivity()
       changed(result.transfer)
       if (result.transfer.relayMode === 'multipart')
@@ -192,6 +206,7 @@ export function createFileTransfers({ connection: initialConnection, token, user
       ? transfer.relayConnectionCount : DEFAULT_MULTIPART_CONNECTIONS
     try {
       const { receivedBytes, expectedSha256Hex } = await downloadMultipartRelay({
+        metrics: relayMetrics.get(id),
         fileSizeBytes: transfer.fileSizeBytes,
         partBytes,
         connectionCount,
@@ -300,6 +315,7 @@ export function createFileTransfers({ connection: initialConnection, token, user
     const { file } = selected
     const job = { abort: new AbortController(), startedAt: performance.now(), lastUpdate: 0, active: true }
     relayJobs.set(transfer.id, job)
+    relayMetrics.set(transfer.id, createRelayMetrics(transfer, true, job.startedAt))
     relayActivity()
     const { signal } = job.abort
     try {
@@ -312,6 +328,7 @@ export function createFileTransfers({ connection: initialConnection, token, user
         const connectionCount = RELAY_CONNECTION_COUNTS.includes(transfer.relayConnectionCount)
           ? transfer.relayConnectionCount : DEFAULT_MULTIPART_CONNECTIONS
         await uploadMultipartRelay({
+          metrics: relayMetrics.get(transfer.id),
           file,
           partBytes: transfer.relayPartBytes || RELAY_PART_BYTES,
           connectionCount,
@@ -464,16 +481,21 @@ export function createFileTransfers({ connection: initialConnection, token, user
     const peer = peers.get(id) ?? relayJobs.get(id)
     const current = transfers.get(id)
     if (!peer || !current || !isFileActive(current)) return
+    const metrics = relayMetrics.get(id)
+    metrics?.progress(bytes)
     if (current.transport !== 'https') {
       observe(id, 'transferring', bytes)
       armTimeout(id)
     }
     const now = performance.now()
-    if (now - peer.lastUpdate < 250 && bytes !== current.fileSizeBytes) return
+    if (peer.lastUpdate && now - peer.lastUpdate < 250 && bytes !== current.fileSizeBytes) return
     peer.lastUpdate = now
-    peer.rate ??= createTransferRate(peer.startedAt)
-    transfers.set(id, { ...current, transferredBytes: bytes,
-      ...peer.rate.sample(bytes, now) })
+    if (metrics) {
+      transfers.set(id, { ...current, ...metrics.snapshot(null, false, now) })
+    } else {
+      peer.rate ??= createTransferRate(peer.startedAt)
+      transfers.set(id, { ...current, transferredBytes: bytes, ...peer.rate.sample(bytes, now) })
+    }
     emit()
   }
 
@@ -801,7 +823,8 @@ export function createFileTransfers({ connection: initialConnection, token, user
     const cleanup = changedToRelay ? releasePeer(transfer.id) : null
     transfers.set(transfer.id, { ...previous, ...transfer,
       transport: transfer.transport ?? previous?.transport,
-      ...(changedToRelay ? { localFailure: false, error: '', transferredBytes: 0, bytesPerSecond: 0, rtcDiagnostics: undefined } : {}),
+      ...(changedToRelay ? { localFailure: false, error: '', transferredBytes: 0, bytesPerSecond: 0,
+        averageBytesPerSecond: 0, rtcDiagnostics: undefined } : {}),
       protocolVersion: transfer.protocolVersion ?? previous?.protocolVersion,
       channelCount: transfer.protocolVersion ? transfer.channelCount : previous?.channelCount,
       localPhase: isFileActive(transfer) ? previous?.localPhase : null })
@@ -824,11 +847,15 @@ export function createFileTransfers({ connection: initialConnection, token, user
       }
       if (transfer.status === 'accepted' && transfer.relayReady && transfer.senderId === userId)
         void uploadRelay(transfer)
-      if (transfer.senderId === userId && transfer.relayedBytes > (previous?.transferredBytes ?? 0))
-        progress(transfer.id, transfer.relayedBytes)
     } else if (transfer.status === 'accepted' && ownEndpoint && !previous?.localFailure)
       void startPeer(transfer)
+    const metrics = relayMetrics.get(transfer.id)
+    if (metrics) {
+      const item = transfers.get(transfer.id)
+      transfers.set(transfer.id, { ...item, ...metrics.snapshot(transfer, !isFileActive(transfer)) })
+    }
     if (!isFileActive(transfer)) {
+      relayMetrics.delete(transfer.id)
       observations.delete(transfer.id)
       releasePeer(transfer.id)
       releaseRelay(transfer.id)
@@ -1072,6 +1099,7 @@ export function createFileTransfers({ connection: initialConnection, token, user
       connection?.off('FileSignal', signalReceived)
       disconnected()
       for (const id of relayJobs.keys()) releaseRelay(id)
+      relayMetrics.clear()
       pending.clear()
       for (const url of downloads.values()) URL.revokeObjectURL(url)
       downloads.clear()

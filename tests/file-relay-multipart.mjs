@@ -3,6 +3,7 @@ import test from 'node:test'
 import { createHash, randomBytes } from 'node:crypto'
 import { createPartFileStorage } from '../frontend/src/services/fileStorage.js'
 import { downloadMultipartRelay, uploadMultipartRelay } from '../frontend/src/services/fileRelayMultipart.js'
+import { createRelayMetrics } from '../frontend/src/services/fileRelayMetrics.js'
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')
 
@@ -53,8 +54,12 @@ test('uploadMultipartRelay + downloadMultipartRelay + createPartFileStorage supp
     const abort = new AbortController()
     const disk = await createPartFileStorage(target, abort.signal, size, partBytes)
     const file = new Blob([payload])
+    const transfer = { relayMode: 'multipart', fileSizeBytes: size, relayPartBytes: partBytes }
+    const sender = createRelayMetrics(transfer, true)
+    const receiver = createRelayMetrics(transfer, false)
 
     const uploadPromise = uploadMultipartRelay({
+      metrics: sender,
       file,
       partBytes,
       connectionCount: 4,
@@ -72,6 +77,7 @@ test('uploadMultipartRelay + downloadMultipartRelay + createPartFileStorage supp
     })
 
     const { receivedBytes, expectedSha256Hex } = await downloadMultipartRelay({
+      metrics: receiver,
       fileSizeBytes: size,
       partBytes,
       connectionCount: 4,
@@ -104,6 +110,12 @@ test('uploadMultipartRelay + downloadMultipartRelay + createPartFileStorage supp
     })
 
     await uploadPromise
+    assert.equal(sender.snapshot().relayDiagnostics.retries, size > partBytes ? 1 : 0)
+    assert.equal(receiver.snapshot().relayDiagnostics.retries, size > partBytes ? 2 : 0)
+    for (const metrics of [sender, receiver]) {
+      const { averagePartMs } = metrics.snapshot().relayDiagnostics
+      assert.ok(size ? Number.isFinite(averagePartMs) && averagePartMs >= 0 : averagePartMs === null)
+    }
     assert.equal(receivedBytes, size)
     assert.equal(expectedSha256Hex, expectedHash)
     assert.equal(await disk.verify(expectedSha256Hex), expectedHash)

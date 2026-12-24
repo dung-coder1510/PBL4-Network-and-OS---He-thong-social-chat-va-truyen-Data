@@ -24,5 +24,6 @@ public sealed record FileTransferDto(string Id, Guid ClientTransferId, string Co
     DateTime? FinishedAt, string Version, string? SenderConnectionId, string? ReceiverConnectionId,
     string[]? SupportedProtocols = null, string? ProtocolVersion = null, int ChannelCount = 1,
     int RequestedChannelCount = 1, string? Transport = null, bool RelayReady = false, long RelayedBytes = 0,
-    int RelayConnectionCount = 1, string? RelayMode = null, int? RelayPartBytes = null, bool AllowTurn = false);
+    int RelayConnectionCount = 1, string? RelayMode = null, int? RelayPartBytes = null, bool AllowTurn = false,
+    long? RelayUploadedBytes = null);
 public sealed record FilePageDto(IReadOnlyList<FileTransferDto> Items, string? NextCursor);

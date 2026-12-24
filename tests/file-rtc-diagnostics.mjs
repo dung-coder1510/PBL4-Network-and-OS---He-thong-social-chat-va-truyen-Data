@@ -59,3 +59,19 @@ test('unsupported getStats is non-fatal and the monitor can be stopped', async (
   stop()
   assert.equal(received[0].route, 'webrtc')
 })
+
+test('a short transfer can read one final sample before close without restarting the monitor', async () => {
+  const abort = new AbortController()
+  const updates = []
+  let calls = 0
+  const pc = { async getStats() { return ++calls === 1 ? report() : report({ timestamp: 1250, sent: 250100 }) } }
+  const stop = monitorFileRtc({ connections: [{ pc }], sending: true, signal: abort.signal,
+    onUpdate: rows => updates.push(rows) })
+  await new Promise(done => setImmediate(done))
+  const result = stop(true)
+  abort.abort()
+  assert.equal((await result)[0].bytesPerSecond, 1_000_000)
+  assert.equal(updates.length, 1)
+  assert.equal(calls, 2)
+  assert.equal(stop(true), undefined)
+})

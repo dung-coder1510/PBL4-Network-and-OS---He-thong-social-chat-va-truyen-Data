@@ -1,15 +1,16 @@
 import { useLayoutEffect, useRef } from 'react'
 import Avatar from '../Avatar.jsx'
 import Icon from '../Icon.jsx'
-import FileRtcDiagnostics from './FileRtcDiagnostics.jsx'
+import FileTransferDiagnostics from './FileTransferDiagnostics.jsx'
 import { isFileActive } from '../../services/fileTransfers.js'
 import { canSaveFile } from '../../services/fileStorage.js'
 import { localFileStatus } from '../../services/fileTransferState.js'
 import { LEGACY_MAX_FILE_BYTES } from '../../services/fileProtocol.js'
-import { fileTypeLabel, formatFileSize, formatTimeDivider } from '../../utils/chatTimeline.js'
+import { fileTypeLabel, formatTimeDivider } from '../../utils/chatTimeline.js'
 import { formatUserError } from '../../utils/errorMessage.js'
 import {
   describeTransferMethod,
+  formatTransferSize as formatFileSize,
   estimateRemainingMs,
   formatDuration,
   shortHash,
@@ -114,7 +115,7 @@ export default function FileTransferDetailModal({
             <div className="file-detail-heading">
               <h2 id="file-detail-title" title={transfer.fileName}>{transfer.fileName}</h2>
               <p className="file-detail-sub">
-                {formatFileSize(transfer.fileSizeBytes)} - {sending ? 'Bạn gửi đi' : 'Gửi tới bạn'}
+                {formatFileSize(transfer.fileSizeBytes)} | {sending ? 'Bạn gửi đi' : 'Gửi tới bạn'}
               </p>
             </div>
           </div>
@@ -164,7 +165,7 @@ export default function FileTransferDetailModal({
                 <span>{formatFileSize(transfer.transferredBytes)} / {formatFileSize(transfer.fileSizeBytes)}</span>
                 <span>
                   {formatFileSize(transfer.bytesPerSecond || 0)}/s
-                  {remainingMs ? ` - còn khoảng ${formatDuration(remainingMs)}` : ''}
+                  {remainingMs ? ` | còn khoảng ${formatDuration(remainingMs)}` : ''}
                 </span>
               </div>
             </div>
@@ -190,7 +191,7 @@ export default function FileTransferDetailModal({
 
           <div>
             <dt>Cách thức truyền</dt>
-            <dd>{describeTransferMethod(transfer)}</dd>
+            <dd>{describeTransferMethod(transfer, developerMode)}</dd>
           </div>
 
           <div>
@@ -237,7 +238,7 @@ export default function FileTransferDetailModal({
                     <time dateTime={transfer.finishedAt}>{formatTimeDivider(transfer.finishedAt)}</time>
                     {durationLabel && (
                       <small className="file-detail-time-note">
-                        Mất {durationLabel}{avgSpeed ? ` - TB ${formatFileSize(avgSpeed)}/s` : ''}
+                        Mất {durationLabel}{avgSpeed ? ` | TB ${formatFileSize(avgSpeed)}/s` : ''}
                       </small>
                     )}
                   </span>
@@ -247,11 +248,7 @@ export default function FileTransferDetailModal({
           </div>
         </dl>
 
-        {!relay && transfer.rtcDiagnostics?.connections?.length > 0 && (
-          <div className="file-detail-rtc">
-            <FileRtcDiagnostics stats={transfer.rtcDiagnostics} developerMode={developerMode} />
-          </div>
-        )}
+        {developerMode && <FileTransferDiagnostics transfer={transfer} sending={sending} active={active} />}
 
         {actionError && <div className="files-alert" role="alert">{actionError}</div>}
         <footer className="file-detail-footer">

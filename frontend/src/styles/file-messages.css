@@ -161,10 +161,14 @@
 .msg.self.msg--file .file-message-hint { color: rgba(255, 255, 255, 0.84); }
 .file-message-error { margin-top: 8px; color: var(--red); font-size: 12px; overflow-wrap: anywhere; }
 .msg.self.msg--file .file-message-error { background: rgba(255, 255, 255, 0.95); color: #B91C1C; padding: 5px 9px; border-radius: 8px; font-weight: 500; }
-.msg.self.msg--file .file-rtc-diagnostics { border-top-color: rgba(255, 255, 255, 0.22); color: rgba(255, 255, 255, 0.86); }
-.msg.self.msg--file .file-rtc-diagnostics summary,
-.msg.self.msg--file .file-rtc-diagnostics dt { color: #FFFFFF; }
-.msg.self.msg--file .file-rtc-diagnostics dl > div { border-bottom-color: rgba(255, 255, 255, 0.16); }
+.msg.self.msg--file .transfer-stats { border-top-color: rgba(255, 255, 255, 0.22); color: rgba(255, 255, 255, 0.86); }
+.msg.self.msg--file .transfer-stats summary,
+.msg.self.msg--file .transfer-stats h4,
+.msg.self.msg--file .transfer-stats dt,
+.msg.self.msg--file .transfer-stats th { color: #FFFFFF; }
+.msg.self.msg--file .transfer-stats th,
+.msg.self.msg--file .transfer-stats td,
+.msg.self.msg--file .transfer-stats dl > div { border-bottom-color: rgba(255, 255, 255, 0.16); }
 
 @media (max-width: 600px) {
   .msg.self.msg--file { width: min(300px, 86%); max-width: 86%; }

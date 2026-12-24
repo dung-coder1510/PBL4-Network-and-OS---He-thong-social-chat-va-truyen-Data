@@ -246,7 +246,7 @@ try {
     labels: window.__channels.slice(start),
     connections: new Set(window.__fileConnections.slice(start)).size,
   }), previousChannels), { labels: ['file-v7-0', 'file-v7-1'], connections: 2 })
-  await card(a, separateName).getByText(/^2 kết nối riêng/).waitFor()
+  await card(a, separateName).getByText(/2 kết nối riêng/).waitFor()
   assert.deepEqual(await savedHash(b, separateName), { size: sizeAboveLegacyLimit, hash: largeHash })
   console.log('PASS two separate WebRTC connections save a file over 100 MiB with matching SHA-256')
 
