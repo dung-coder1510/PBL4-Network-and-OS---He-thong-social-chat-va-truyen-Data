@@ -89,6 +89,8 @@ public sealed partial class FileTransferService(IServiceScopeFactory scopes,
         public long SenderBytes { get; set; }
         public long ReceiverBytes { get; set; }
         public string? ReportedTransport { get; set; }
+        public bool? FallbackBySender { get; set; }
+        public HashSet<(bool Sender, string Stage)> RtcReports { get; } = [];
     }
 
     private sealed class ConnectionSignals
@@ -205,6 +207,8 @@ public sealed partial class FileTransferService(IServiceScopeFactory scopes,
             if (endpoints.Relay is not null && hash is not null)
                 endpoints.Relay.HashReady.TrySetResult(Convert.ToHexString(hash).ToLowerInvariant());
             active.Add(transfer.Id, endpoints);
+            if (relay && request.RelayOrigin is "manual" or "no-webrtc" or "no-signalr")
+                monitoring.File(transfer.Id.ToString(CultureInfo.InvariantCulture), "client-A", "https-" + request.RelayOrigin);
             return await PublishAsync(transfer, endpoints);
         }
         finally { gate.Release(); }
@@ -329,7 +333,8 @@ public sealed partial class FileTransferService(IServiceScopeFactory scopes,
     public async Task ReportAsync(int userId, string connectionId, FileObservationDto report)
     {
         var id = ParseId(report.TransferId);
-        if (report.Stage is not ("channel-open" or "transferring" or "verifying" or "failed") ||
+        var diagnostic = report.Stage is "rtc-start" or "rtc-wait" or "rtc-peer";
+        if (!diagnostic && report.Stage is not ("channel-open" or "transferring" or "verifying" or "failed") ||
             report.Bytes < 0 || report.Bytes > MaximumFileBytes ||
             report.Reason is not (null or "UNKNOWN" or "HASH_MISMATCH" or "WEBRTC_FAILED" or "TRANSFER_TIMEOUT" or "INVALID_CHUNK") ||
             report.Route is not (null or "direct" or "turn"))
@@ -338,10 +343,24 @@ public sealed partial class FileTransferService(IServiceScopeFactory scopes,
         await gate.WaitAsync();
         try
         {
-            if (!active.TryGetValue(id, out var pair) || pair.Relay is not null) return;
+            if (!active.TryGetValue(id, out var pair)) return;
             var sender = pair.SenderId == userId && pair.Sender == connectionId;
             var receiver = pair.ReceiverId == userId && pair.Receiver == connectionId;
             if (!sender && !receiver) throw new HubException("Báo cáo thuộc tab khác.");
+            // Mỗi mốc một lần mỗi đầu. Không cập nhật byte, đường truyền hay gia hạn phiên từ log.
+            if (diagnostic)
+            {
+                if (pair.Receiver is null || report.Rtc is null || report.Bytes != null ||
+                    report.Route != null || report.Reason != null) return;
+                if (report.Stage == "rtc-peer"
+                    ? pair.FallbackBySender is null || pair.FallbackBySender == sender
+                    : pair.Relay is not null || pair.Deadline <= DateTime.UtcNow) return;
+                if (pair.RtcReports.Add((sender, report.Stage)))
+                    monitoring.File(id.ToString(CultureInfo.InvariantCulture), sender ? "client-A" : "client-B",
+                        report.Stage, rtc: report.Rtc);
+                return;
+            }
+            if (pair.Relay is not null) return;
             if (report.Route is "direct" or "turn")
             {
                 var nextRoute = report.Route == "turn" ? "webrtc-turn" : "webrtc-direct";
@@ -369,7 +388,8 @@ public sealed partial class FileTransferService(IServiceScopeFactory scopes,
             if (report.Stage == previousStage && now - (sender ? pair.LastSenderReport : pair.LastReceiverReport) < TimeSpan.FromSeconds(5)) return;
             if (sender) { pair.LastSenderReport = now; pair.SenderStage = report.Stage; pair.SenderBytes = report.Bytes ?? pair.SenderBytes; }
             else { pair.LastReceiverReport = now; pair.ReceiverStage = report.Stage; pair.ReceiverBytes = report.Bytes ?? pair.ReceiverBytes; }
-            monitoring.File(report.TransferId, sender ? "client-A" : "client-B", report.Stage, report.Bytes, report.Reason);
+            monitoring.File(report.TransferId, sender ? "client-A" : "client-B", report.Stage, report.Bytes, report.Reason,
+                report.Stage == "channel-open" ? report.Rtc : null);
         }
         finally { gate.Release(); }
         if (transportToPersist is not null)

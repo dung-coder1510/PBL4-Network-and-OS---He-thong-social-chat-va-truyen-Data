@@ -2,6 +2,7 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.SignalR;
 using PBL4.Contracts;
 using PBL4.Services;
@@ -30,11 +31,12 @@ public sealed class FileRelayController(FileTransferService files) : ControllerB
         return transfer;
     });
 
-    [HttpPost("{id:long}/relay")]
-    public Task<IActionResult> Switch(long id, [FromQuery] string? mode = null, [FromQuery] int connections = 4) =>
+    [HttpPost("{id:long}/relay"), RequestSizeLimit(8192)]
+    public Task<IActionResult> Switch(long id, [FromQuery] string? mode = null, [FromQuery] int connections = 4,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] FileRtcTrace? rtc = null) =>
         ReplyAsync(async () =>
         {
-            var (transfer, senderKey) = await files.SwitchRelayAsync(id, UserId, SessionId, mode, connections);
+            var (transfer, senderKey) = await files.SwitchRelayAsync(id, UserId, SessionId, mode, connections, rtc);
             if (senderKey is not null) Response.Headers["X-File-Relay-Sender-Key"] = senderKey;
             return transfer;
         });

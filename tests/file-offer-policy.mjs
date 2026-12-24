@@ -105,6 +105,7 @@ test('servers without modern channel capabilities retain the small-file legacy n
 test('explicit HTTPS continues through its REST offer without a WebRTC negotiation', async t => {
   const call = await offer(t, { small: true, transport: 'https' })
   assert.equal(call.method, 'HTTPS')
+  assert.equal(call.body.relayOrigin, 'manual')
   assert.equal(call.body.requestedChannelCount, undefined)
   assert.equal(typeof call.body.sha256Hex, 'string')
 })

@@ -16,6 +16,7 @@ import {
 import { streamResponseToDisk } from './fileRelayStream.js'
 import { MAX_FILE_WINDOW } from './fileFlowControl.js'
 import { monitorFileRtc } from './fileRtcDiagnostics.js'
+import { countCandidate, createIceCounters, rtcSnapshot } from './fileRtcTrace.js'
 import { createRelayMetrics } from './fileRelayMetrics.js'
 import { createTransferRate } from './fileTransferRate.js'
 
@@ -39,6 +40,13 @@ export function createFileTransfers({ connection: initialConnection, token, user
   const relayJobs = new Map()
   const relayMetrics = new Map()
   const switching = new Set()
+  // Các mốc thiết lập độc lập với hàng đợi tiến độ, không ghi đè lẫn nhau.
+  function reportRtc(id, stage, peer) {
+    if (disposed || connection?.state !== 'Connected') return
+    const rtc = rtcSnapshot(peer)
+    console.debug('[file-rtc]', id, stage, rtc)
+    void connection.invoke('ReportFileObservation', { transferId: id, stage, rtc }).catch(() => {})
+  }
   // Báo cáo giám sát không chặn truyền file. Giới hạn cả tần suất và request đang chờ;
   // không gửi exception thô, SDP hoặc nội dung file. Backend xác thực endpoint độc lập.
   function observe(id, stage, bytes = null, reason = null, route = null) {
@@ -50,6 +58,7 @@ export function createFileTransfers({ connection: initialConnection, token, user
     const state = { at: now, busy: true, stage, route }
     observations.set(id, state)
     const payload = route ? { transferId: id, stage, bytes, reason, route } : { transferId: id, stage, bytes, reason }
+    if (stage === 'channel-open' && !route && peers.has(id)) payload.rtc = rtcSnapshot(peers.get(id))
     void connection.invoke('ReportFileObservation', payload)
       .catch(() => {}).finally(() => {
         state.busy = false
@@ -114,6 +123,7 @@ export function createFileTransfers({ connection: initialConnection, token, user
     })
     clearTimeout(peer.timeout)
     clearTimeout(peer.closeTimeout)
+    clearTimeout(peer.waitReport)
     peer.abort.abort()
     peer.receiver?.clear()
     for (const channel of peer.channels) {
@@ -126,6 +136,7 @@ export function createFileTransfers({ connection: initialConnection, token, user
     }
     for (const { pc } of peer.connections) {
       pc.onicecandidate = null
+      pc.onicecandidateerror = null
       pc.onconnectionstatechange = null
       pc.oniceconnectionstatechange = null
       pc.ondatachannel = null
@@ -435,20 +446,25 @@ export function createFileTransfers({ connection: initialConnection, token, user
     } finally { accepting.delete(id) }
   }
 
-  async function fail(id, error, retryViaRelay = false) {
+  async function fail(id, error, trigger = null, connectionIndex = null) {
     const current = transfers.get(id)
     if (!isFileActive(current) || disposed || current.localFailure || current.savedLocally || switching.has(id)) return
     if (current.transport === 'https') return
-    if (relayAvailable && retryViaRelay && STREAM_PROTOCOLS.includes(current.protocolVersion) &&
+    if (relayAvailable && trigger && STREAM_PROTOCOLS.includes(current.protocolVersion) &&
         (current.senderId !== userId || pending.has(current.clientTransferId))) {
       switching.add(id)
       try {
+        const peer = peers.get(id)
+        const rtc = peer ? rtcSnapshot(peer, trigger, connectionIndex) : { trigger }
+        console.debug('[file-rtc]', id, 'rtc-fallback', rtc)
         const settings = await config().catch(() => null)
         const multipart = settings?.supportsMultipartHttpRelay === true && (settings?.supportsDeferredRelayHash === true || current.sha256Hex != null)
         const preferred = pending.get(current.clientTransferId)?.relayConnectionCount
         const connections = RELAY_CONNECTION_COUNTS.includes(preferred) ? preferred : DEFAULT_MULTIPART_CONNECTIONS
         const path = multipart ? `${relayPath(id)}?mode=multipart&connections=${connections}` : relayPath(id)
-        const { data: switched, headers } = await requestWithHeaders(path, { method: 'POST', token: currentToken, signal: abort.signal })
+        const { data: switched, headers } = await requestWithHeaders(path, {
+          method: 'POST', token: currentToken, signal: abort.signal, body: rtc,
+        })
         const senderKey = headers.get('X-File-Relay-Sender-Key')
         if (senderKey && pending.has(current.clientTransferId))
           pending.get(current.clientTransferId).senderKey = senderKey
@@ -474,7 +490,8 @@ export function createFileTransfers({ connection: initialConnection, token, user
     const peer = peers.get(id)
     if (!peer) return
     clearTimeout(peer.timeout)
-    peer.timeout = setTimeout(() => void fail(id, new Error('Phiên truyền không tiến triển.'), true), milliseconds)
+    peer.timeout = setTimeout(() => void fail(id, new Error('Phiên truyền không tiến triển.'),
+      peer.opened ? 'PROGRESS_TIMEOUT' : 'HANDSHAKE_TIMEOUT'), milliseconds)
   }
 
   function progress(id, bytes) {
@@ -615,16 +632,17 @@ export function createFileTransfers({ connection: initialConnection, token, user
     channel.onopen = () => {
       const maxChannels = pc.sctp?.maxChannels
       if (channelsOnConnection > 1 && Number.isInteger(maxChannels) && maxChannels < channelsOnConnection) {
-        void fail(id, new Error('WebRTC hỗ trợ ít kênh hơn mức đã chọn. Hãy giảm số kênh rồi gửi lại.'), true)
+        void fail(id, new Error('WebRTC hỗ trợ ít kênh hơn mức đã chọn. Hãy giảm số kênh rồi gửi lại.'), 'CHANNEL_LIMIT', connectionIndex)
         return
       }
       if (peer.streaming && pc.sctp?.maxMessageSize < CHUNK_BYTES + streamHeaderBytes(peer.protocolVersion)) {
-        void fail(id, new Error('WebRTC không hỗ trợ kích thước khung truyền.'), true)
+        void fail(id, new Error('WebRTC không hỗ trợ kích thước khung truyền.'), 'FRAME_LIMIT', connectionIndex)
         return
       }
       peer.openedChannels.add(index)
       if (!peer.opened) {
         peer.opened = true
+        clearTimeout(peer.waitReport)
         peer.startDiagnostics()
         observe(id, 'channel-open')
         peer.startedAt = performance.now()
@@ -632,7 +650,7 @@ export function createFileTransfers({ connection: initialConnection, token, user
         if (sending) void sendFile(id).catch(error => {
           const shouldFallback = peer.channels.some(item => item?.readyState === 'closed' || item?.readyState === 'closing') ||
             /Kênh truyền|WebRTC|không tiến triển/.test(error?.message || '')
-          return fail(id, error, shouldFallback)
+          return fail(id, error, shouldFallback ? 'SEND_FAILED' : null)
         })
       }
       if (!sending && peer.streaming) {
@@ -642,7 +660,7 @@ export function createFileTransfers({ connection: initialConnection, token, user
             : peer.streamReceiver.capabilities
           channel.send(streamControl('READY', id, undefined, index, capabilities))
         }
-        catch (error) { void fail(id, error, true) }
+        catch (error) { void fail(id, error, 'READY_FAILED', connectionIndex) }
       }
     }
     channel.onmessage = event => {
@@ -673,13 +691,16 @@ export function createFileTransfers({ connection: initialConnection, token, user
       // Tiến độ ở các kênh còn mở không kéo dài thời gian chờ xác nhận của kênh đã đóng.
       peer.closeTimeout ??= setTimeout(() => {
         if (isFileActive(transfers.get(id)) && !peer.verifying)
-          void fail(id, new Error('Kênh truyền đã đóng trước khi xác nhận.'), true)
+          void fail(id, new Error('Kênh truyền đã đóng trước khi xác nhận.'), 'CHANNEL_CLOSED', connectionIndex)
       }, 2000)
     }
-    channel.onerror = () => {
+    channel.onerror = event => {
+      const detail = event?.error?.errorDetail
+      if (['sctp-failure', 'dtls-failure', 'data-channel-failure'].includes(detail))
+        peer.connections[connectionIndex].iceCounters.channelError = detail
       if (peer.protocolVersion === HIGH_SPEED_PROTOCOL && index > 0 && !peer.openedChannels.has(index) &&
           !peer.failedConnections.has(0)) return
-      void fail(id, new Error('Lỗi kênh WebRTC.'), true)
+      void fail(id, new Error('Lỗi kênh WebRTC.'), 'CHANNEL_ERROR', connectionIndex)
     }
   }
 
@@ -699,40 +720,55 @@ export function createFileTransfers({ connection: initialConnection, token, user
     const storage = receiving.get(transfer.id)
     if (streaming && !sending && !storage?.disk)
       throw new Error('Vị trí lưu file không còn khả dụng. Hãy nhận lại.')
+    const turnAllowed = isTurnAllowed(transfer)
+    const connectionCount = parallelConnections ? channelCount : 1
+    const handshakeTimeoutMs = !turnAllowed && relayAvailable ? 12000 : 20000
+    const createdAt = performance.now()
     const peer = {
+      turnAllowed, connectionCount, handshakeTimeoutMs, createdAt,
       connections: [], streaming, channels: new Array(channelCount), opened: false,
       openedChannels: new Set(), failedConnections: new Set(),
       protocolVersion: transfer.protocolVersion, disk: storage?.disk, abort: storage?.abort || new AbortController(),
       receiver: sending || streaming ? null : createFileReceiver(transfer.fileSizeBytes),
-      startedAt: performance.now(),
+      startedAt: createdAt,
       lastUpdate: 0, verifying: false,
     }
     peers.set(transfer.id, peer)
-    const turnAllowed = isTurnAllowed(transfer)
     const effectiveIceServers = filterIceServers(iceServers, turnAllowed)
-    const connectionCount = parallelConnections ? channelCount : 1
+    reportRtc(transfer.id, 'rtc-start', peer)
     for (let connectionIndex = 0; connectionIndex < connectionCount; connectionIndex++) {
       const pc = new RTCPeerConnection({ iceServers: effectiveIceServers })
-      const rtc = { pc, candidates: [], incoming: Promise.resolve(), outgoing: Promise.resolve() }
+      const rtc = { pc, candidates: [], incoming: Promise.resolve(), outgoing: Promise.resolve(), iceCounters: createIceCounters() }
       peer.connections.push(rtc)
+      pc.onicecandidateerror = event => {
+        if (Number.isInteger(event.errorCode) && event.errorCode >= 300 && event.errorCode <= 799)
+          rtc.iceCounters.iceError = event.errorCode
+      }
       pc.onicecandidate = event => {
         if (!event.candidate) return
+        countCandidate(rtc.iceCounters.local, event.candidate)
         rtc.outgoing = rtc.outgoing.then(() =>
           sendSignal(transfer.id, connectionIndex, 'ice', JSON.stringify(event.candidate.toJSON())))
-          .catch(() => {})
+          .catch(() => { rtc.iceCounters.sendErrors++ })
       }
-      const handleConnectionFailure = () => {
+      const handleConnectionFailure = trigger => {
         peer.failedConnections.add(connectionIndex)
         if (peer.protocolVersion === HIGH_SPEED_PROTOCOL && connectionIndex > 0 &&
             !peer.openedChannels.has(connectionIndex) && !peer.failedConnections.has(0)) return
         void fail(transfer.id,
-          new Error('Không kết nối được WebRTC. Đang chuyển sang HTTPS hoặc kiểm tra mạng.'), true)
+          new Error('Không kết nối được WebRTC. Đang chuyển sang HTTPS hoặc kiểm tra mạng.'), trigger, connectionIndex)
       }
       pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'failed') handleConnectionFailure()
+        if (pc.connectionState === 'connected')
+          rtc.iceCounters.peerConnectedMs ??= Math.round(performance.now() - createdAt)
+        if (pc.connectionState === 'failed') handleConnectionFailure(pc.iceConnectionState === 'failed' ? 'ICE_FAILED' : 'PEER_FAILED')
       }
       pc.oniceconnectionstatechange = () => {
-        if (pc.iceConnectionState === 'failed') handleConnectionFailure()
+        if (pc.iceConnectionState === 'checking')
+          rtc.iceCounters.checkingMs ??= Math.round(performance.now() - createdAt)
+        if (['connected', 'completed'].includes(pc.iceConnectionState))
+          rtc.iceCounters.iceConnectedMs ??= Math.round(performance.now() - createdAt)
+        if (pc.iceConnectionState === 'failed') handleConnectionFailure('ICE_FAILED')
       }
       pc.ondatachannel = event => attachChannel(transfer.id, event.channel, false, connectionIndex)
     }
@@ -762,7 +798,8 @@ export function createFileTransfers({ connection: initialConnection, token, user
         if (peers.get(transfer.id) !== peer || disposed || !isFileActive(current) || current.transport === 'https') return
         if (!isTurnAllowed(current) && relayAvailable && !peer.verifying &&
             connections.some(item => item.route === 'turn')) {
-          void fail(transfer.id, new Error('Ưu tiên chuyển tiếp qua HTTPS thay vì TURN.'), true)
+          void fail(transfer.id, new Error('Ưu tiên chuyển tiếp qua HTTPS thay vì TURN.'), 'TURN_DISABLED',
+            connections.findIndex(item => item.route === 'turn'))
           return
         }
         const latencies = connections.map(item => item.roundTripMs).filter(value => value !== null)
@@ -780,13 +817,16 @@ export function createFileTransfers({ connection: initialConnection, token, user
         emit()
       },
     })
-    const handshakeTimeoutMs = !turnAllowed && relayAvailable ? 12000 : 20000
+    peer.waitReport = setTimeout(() => {
+      if (!peer.opened && !switching.has(transfer.id)) reportRtc(transfer.id, 'rtc-wait', peer)
+    }, 5000)
     armTimeout(transfer.id, handshakeTimeoutMs)
     return peer
   }
 
   function startPeer(transfer) {
     if (starting.has(transfer.id)) return starting.get(transfer.id)
+    let step = 'INIT_FAILED'
     const start = (async () => {
       const settings = await config()
       const current = transfers.get(transfer.id)
@@ -797,6 +837,7 @@ export function createFileTransfers({ connection: initialConnection, token, user
       const peer = createPeer(transfer, settings.iceServers)
       if (transfer.senderId === userId) {
         if (!pending.has(transfer.clientTransferId)) throw new Error('Tệp gốc không còn ở tab gửi.')
+        step = 'OFFER_FAILED'
         await Promise.all(peer.connections.map(async (rtc, connectionIndex) => {
           const sendOffer = rtc.outgoing.then(async () => {
             if (peer.abort.signal.aborted) return
@@ -810,7 +851,7 @@ export function createFileTransfers({ connection: initialConnection, token, user
       return peer
     })()
     starting.set(transfer.id, start)
-    start.catch(error => fail(transfer.id, error, true))
+    start.catch(error => fail(transfer.id, error, step))
     return start
   }
 
@@ -819,6 +860,8 @@ export function createFileTransfers({ connection: initialConnection, token, user
     const previous = transfers.get(transfer.id)
     if (previous && versionNumber(previous.version) > versionNumber(transfer.version)) return
     const changedToRelay = transfer.transport === 'https' && previous?.transport !== 'https'
+    if (changedToRelay && !switching.has(transfer.id) && peers.has(transfer.id))
+      reportRtc(transfer.id, 'rtc-peer', peers.get(transfer.id))
     const target = changedToRelay ? receiving.get(transfer.id)?.target : null
     const cleanup = changedToRelay ? releasePeer(transfer.id) : null
     transfers.set(transfer.id, { ...previous, ...transfer,
@@ -877,23 +920,27 @@ export function createFileTransfers({ connection: initialConnection, token, user
       const rtc = Number.isInteger(connectionIndex) && peer.connections[connectionIndex]
       if (!rtc) throw new Error('Chỉ số kết nối báo hiệu không hợp lệ.')
       const { pc } = rtc
+      let step = 'REMOTE_SDP_FAILED'
       // Mỗi kết nối giữ ICE đến sớm cho đến khi nhận SDP của chính nó.
       rtc.incoming = rtc.incoming.then(async () => {
         if (peer.abort.signal.aborted) return
         if (signal.kind === 'ice') {
           try {
             const candidate = JSON.parse(signal.payload)
+            countCandidate(rtc.iceCounters.remote, candidate)
             if (pc.remoteDescription) await pc.addIceCandidate(candidate)
             else if (rtc.candidates.length < 128) rtc.candidates.push(candidate)
-          } catch { /* Bỏ qua ICE candidate lỗi/trễ để không làm sập phiên. */ }
+            else rtc.iceCounters.addErrors++
+          } catch { rtc.iceCounters.addErrors++ }
           return
         }
         await pc.setRemoteDescription({ type: signal.kind, sdp: signal.payload })
         for (const candidate of rtc.candidates) {
-          try { await pc.addIceCandidate(candidate) } catch {}
+          try { await pc.addIceCandidate(candidate) } catch { rtc.iceCounters.addErrors++ }
         }
         rtc.candidates = []
         if (signal.kind === 'offer') {
+          step = 'ANSWER_FAILED'
           const sendAnswer = rtc.outgoing.then(async () => {
             if (peer.abort.signal.aborted) return
             await pc.setLocalDescription(await pc.createAnswer())
@@ -902,8 +949,8 @@ export function createFileTransfers({ connection: initialConnection, token, user
           rtc.outgoing = sendAnswer.catch(() => {})
           await sendAnswer
         }
-      }).catch(error => fail(transfer.id, error, true))
-    } catch (error) { void fail(transfer.id, error, true) }
+      }).catch(error => fail(transfer.id, error, step, connectionIndex))
+    } catch (error) { void fail(transfer.id, error, 'SIGNAL_FAILED') }
   }
 
   async function load(older = false) {
@@ -1037,6 +1084,7 @@ export function createFileTransfers({ connection: initialConnection, token, user
             method: 'POST', token: currentToken, signal: abort.signal,
             body: {
               conversationId, clientTransferId, fileName: file.name, fileSizeBytes: file.size, sha256Hex,
+              relayOrigin: transport === 'https' ? 'manual' : !globalThis.RTCPeerConnection ? 'no-webrtc' : 'no-signalr',
               ...(multipart ? { relayMode: 'multipart', relayConnectionCount: relayConnections } : {}),
             },
           })

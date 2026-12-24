@@ -15,7 +15,7 @@ import {
   transportName,
   transportTone,
 } from '../format.js'
-import { analyzeTransfer, formatPlainLog } from './transferDiagnostics.js'
+import { analyzeTransfer, formatPlainLog, rtcLogLines } from './transferDiagnostics.js'
 
 const ACTIVE_STATUSES = new Set(['offered', 'accepted', 'transferring'])
 
@@ -130,6 +130,16 @@ export default function TransferFullDetail({
         <div className="aw-alert aw-alert--error" role="alert">
           <Icon name="info" />
           <span>{cancelError}</span>
+        </div>
+      )}
+
+      {analysis.fallback && (
+        <div className="aw-xfer-banner">
+          <Icon name="info" />
+          <div>
+            <strong>{sourceName(analysis.fallback.source)} đã chuyển sang HTTPS lúc {timeShort(analysis.fallback.at)}</strong>
+            <p>{analysis.fallbackSummary}</p>
+          </div>
         </div>
       )}
 
@@ -284,6 +294,12 @@ export default function TransferFullDetail({
                           {failureName(item.reason)} ({item.reason})
                         </span>
                       )}
+                      {item.rtc?.connectionCount > 0 && (
+                        <details className="aw-rtc-trace">
+                          <summary>Thông số WebRTC</summary>
+                          {rtcLogLines(item.rtc).map((line, index) => <p key={index}>{line}</p>)}
+                        </details>
+                      )}
                     </div>
                   </li>
                 )
@@ -328,7 +344,7 @@ export default function TransferFullDetail({
                 <div><dt>Qua HTTPS Relay</dt><dd>{bytes(file.relayBytes)}</dd></div>
               )}
               <div><dt>Tạo lời mời</dt><dd>{time(file.createdAt)}</dd></div>
-              <div><dt>Chấp nhận</dt><dd>{time(file.acceptedAt)}</dd></div>
+              <div><dt>Chấp nhận</dt><dd>{time(analysis.acceptedAt)}</dd></div>
               <div><dt>Kết thúc</dt><dd>{time(file.finishedAt)}</dd></div>
               {analysis.errorCode && (
                 <div>

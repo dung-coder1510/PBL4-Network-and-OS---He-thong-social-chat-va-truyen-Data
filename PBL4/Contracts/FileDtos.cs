@@ -1,11 +1,12 @@
 namespace PBL4.Contracts;
 
-public sealed record FileObservationDto(string TransferId, string Stage, long? Bytes, string? Reason, string? Route = null);
+public sealed record FileObservationDto(string TransferId, string Stage, long? Bytes, string? Reason,
+    string? Route = null, FileRtcTrace? Rtc = null);
 
 public sealed record OfferFileDto(string ConversationId, Guid ClientTransferId,
     string FileName, long FileSizeBytes, string? Sha256Hex,
     string[]? SupportedProtocols = null, int RequestedChannelCount = 1,
-    string? RelayMode = null, int RelayConnectionCount = 1, bool AllowTurn = false);
+    string? RelayMode = null, int RelayConnectionCount = 1, bool AllowTurn = false, string? RelayOrigin = null);
 public sealed record FileActionDto(string TransferId, string ExpectedVersion, string? FailureCode = null,
     string? ProtocolVersion = null, int ChannelCount = 1, bool AllowTurn = false);
 public sealed record FinalizeFileHashDto(string TransferId, string ExpectedVersion, string Sha256Hex);

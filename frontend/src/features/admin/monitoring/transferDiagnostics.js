@@ -14,6 +14,70 @@ import {
 
 const TERMINAL_STAGES = new Set(['completed', 'cancelled', 'failed', 'expired', 'rejected', 'failure-report'])
 
+const switchReasons = {
+  HANDSHAKE_TIMEOUT: 'Hết thời gian chờ mở kênh dữ liệu WebRTC',
+  PROGRESS_TIMEOUT: 'Kênh đã mở nhưng quá thời gian chờ tiến độ',
+  ICE_FAILED: 'ICE báo kết nối giữa hai máy thất bại',
+  PEER_FAILED: 'Trình duyệt báo kết nối WebRTC thất bại',
+  CHANNEL_ERROR: 'Kênh dữ liệu WebRTC báo lỗi',
+  CHANNEL_CLOSED: 'Kênh dữ liệu đóng trước khi xác nhận xong',
+  CHANNEL_LIMIT: 'Trình duyệt hỗ trợ ít kênh hơn yêu cầu',
+  FRAME_LIMIT: 'Kích thước khung vượt khả năng của kênh',
+  INIT_FAILED: 'Không khởi tạo được phiên WebRTC',
+  OFFER_FAILED: 'Không tạo hoặc gửi được SDP Offer',
+  ANSWER_FAILED: 'Không tạo hoặc gửi được SDP Answer',
+  REMOTE_SDP_FAILED: 'Không áp dụng được SDP của máy bên kia',
+  SIGNAL_FAILED: 'Không xử lý được tín hiệu thiết lập kết nối',
+  READY_FAILED: 'Không xác nhận được trạng thái sẵn sàng nhận tệp',
+  SEND_FAILED: 'Gửi dữ liệu qua WebRTC bị gián đoạn',
+  TURN_DISABLED: 'Đường truyền đi qua TURN trong khi tùy chọn này đang tắt',
+}
+
+function candidateCounts(counts) {
+  return ['host', 'srflx', 'prflx', 'relay'].filter(type => counts?.[type])
+    .map(type => `${counts[type]} ${type}`).join(', ') || '0'
+}
+
+function summarizeFallback(rtc) {
+  const reason = switchReasons[rtc?.trigger] || 'Phiên này chưa ghi nhận lý do chuyển đường truyền'
+  if (rtc?.trigger !== 'HANDSHAKE_TIMEOUT' || !rtc.connections?.length) return reason + '.'
+  const rows = rtc.connections
+  const elapsed = durationMs(rtc.elapsedMs)
+  const prefix = `Sau ${elapsed}, `
+  if (rows.every(c => !c.remoteSdp)) return prefix + 'trình duyệt vẫn chưa đặt được SDP của máy bên kia.'
+  if (rows.every(c => c.ice === 'checking')) return prefix + 'ICE vẫn đang kiểm tra đường truyền giữa hai máy.'
+  if (rows.every(c => c.ice === 'new')) return prefix + 'ICE vẫn ở trạng thái ban đầu, chưa chọn được đường truyền.'
+  if (rows.every(c => ['connected', 'completed'].includes(c.ice)))
+    return prefix + 'ICE đã kết nối nhưng kênh dữ liệu WebRTC chưa mở.'
+  return reason + '.'
+}
+
+export function rtcLogLines(rtc) {
+  if (!rtc) return []
+  const lines = []
+  if (rtc.trigger) lines.push(`${switchReasons[rtc.trigger] || 'Chưa rõ nguyên nhân'} (${rtc.trigger})`)
+  if (!rtc.connectionCount) return lines
+  lines.push([`${rtc.connectionCount} kết nối`, `TURN ${rtc.turnAllowed ? 'bật' : 'tắt'}`,
+    `Chờ mở kênh tối đa ${durationMs(rtc.timeoutMs)}`, `Đã qua ${rtc.elapsedMs} ms`,
+    rtc.connectionIndex != null && `Phát sinh ở kết nối ${rtc.connectionIndex + 1}`].filter(Boolean).join(' | '))
+  for (const [index, c] of rtc.connections.entries()) {
+    lines.push([`Kết nối ${index + 1}`, `ICE ${c.ice || '—'}`, `Thu thập ICE ${c.gathering || '—'}`,
+      `WebRTC ${c.peer || '—'}`, `DTLS ${c.dtls || '—'}`, `SCTP ${c.sctp || '—'}`,
+      `DataChannel ${c.channel || 'chưa ghi nhận'}`].join(' | '))
+    lines.push([`SDP cục bộ ${c.localSdp ? 'đã đặt' : 'chưa đặt'}`, `SDP từ xa ${c.remoteSdp ? 'đã đặt' : 'chưa đặt'}`,
+      `ICE cục bộ ${candidateCounts(c.local)}`, `ICE nhận được ${candidateCounts(c.remote)}`,
+      c.selectedLocal && `Cặp đã chọn ${c.selectedLocal} → ${c.selectedRemote || '—'} ${c.protocol || ''}`,
+      c.iceError && `Mã lỗi thu thập ICE gần nhất ${c.iceError}`,
+      c.channelError && `Lỗi kênh ${c.channelError}`,
+      c.sendErrors && `${c.sendErrors} lỗi gửi ICE`, c.addErrors && `${c.addErrors} lỗi thêm ICE`].filter(Boolean).join(' | '))
+    const timings = [c.checkingMs != null && `Kiểm tra ICE +${c.checkingMs} ms`,
+      c.iceConnectedMs != null && `ICE kết nối +${c.iceConnectedMs} ms`,
+      c.peerConnectedMs != null && `WebRTC kết nối +${c.peerConnectedMs} ms`].filter(Boolean)
+    if (timings.length) lines.push(timings.join(' | '))
+  }
+  return lines
+}
+
 function toMs(value) {
   return parseDate(value)?.getTime() ?? null
 }
@@ -181,7 +245,10 @@ export function analyzeTransfer(file, events = []) {
   })
 
   const createdMs = toMs(file.createdAt)
-  const acceptedMs = toMs(file.acceptedAt)
+  // Khi chuyển sang HTTPS, bản ghi SQL chỉ còn mốc nhận lần hai.
+  const fallback = rows.find(row => row.stage === 'rtc-fallback')
+  const acceptedAt = (fallback && rows.find(row => row.stage === 'accepted' && row.ms <= fallback.ms)?.at) || file.acceptedAt
+  const acceptedMs = toMs(acceptedAt)
   const finishedMs = toMs(file.finishedAt)
   const nowMs = Date.now()
   const endMs = finishedMs ?? nowMs
@@ -243,6 +310,9 @@ export function analyzeTransfer(file, events = []) {
 
   return {
     rows,
+    acceptedAt,
+    fallback,
+    fallbackSummary: fallback ? summarizeFallback(fallback.rtc) : null,
     collapsedRows: buildCollapsedTimeline(rows),
     synthesized: matched.length === 0,
     waitAcceptMs,
@@ -274,7 +344,7 @@ export function formatPlainLog(file, analysis) {
     (analysis.avgSpeedBps ? ` - Tốc độ TB: ${bytes(analysis.avgSpeedBps)}/s` : '')
   )
   lines.push(
-    `Thời gian: Tạo ${time(file.createdAt)} | Chấp nhận ${time(file.acceptedAt)} | Kết thúc ${time(file.finishedAt)}`
+    `Thời gian: Tạo ${time(file.createdAt)} | Chấp nhận ${time(analysis.acceptedAt)} | Kết thúc ${time(file.finishedAt)}`
   )
   if (file.cancelAudit) {
     lines.push(
@@ -287,6 +357,7 @@ export function formatPlainLog(file, analysis) {
     const b = row.bytes != null && row.bytes > 0 ? ` - ${bytes(row.bytes)}` : ''
     const r = row.reason ? ` [${failureName(row.reason)}]` : ''
     lines.push(`- ${timeShort(row.at)} (${delta}) [${sourceName(row.source)}] ${stageName(row.stage)}${b}${r}`)
+    for (const line of rtcLogLines(row.rtc)) lines.push('  ' + line)
   }
   return lines.join('\n')
 }

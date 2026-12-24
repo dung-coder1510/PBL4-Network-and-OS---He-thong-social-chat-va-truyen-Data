@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.AspNetCore.SignalR;
+using PBL4.Contracts;
 
 namespace PBL4.Services;
 
@@ -22,7 +23,9 @@ public sealed class MonitoringService : IHubFilter
     public void LeaveHttp() => Interlocked.Decrement(ref activeHttp);
 
     private readonly Queue<FileEvent> events = new();
-    public record FileEvent(string TransferId, string Source, string Stage, long? Bytes, string? Reason, DateTime At);
+    public record FileEvent(string TransferId, string Source, string Stage, long? Bytes, string? Reason, DateTime At,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        FileRtcTrace? Rtc = null);
     public record Archive(Sample[] Samples, FileEvent[] Events);
     public record SecurityHit(DateTime At, string Kind, int? UserId, string Source, string Path);
     public record HighConnectionUser(int UserId, int ConnectionCount);
@@ -50,11 +53,12 @@ public sealed class MonitoringService : IHubFilter
     }
 
     // Nhật ký giới hạn, timestamp do server cấp; không tin thời gian client hoặc lưu exception thô.
-    public void File(string id, string source, string stage, long? bytes = null, string? reason = null)
+    public void File(string id, string source, string stage, long? bytes = null, string? reason = null,
+        FileRtcTrace? rtc = null)
     {
         lock (gate)
         {
-            events.Enqueue(new(id, source, stage, bytes, reason, DateTime.UtcNow));
+            events.Enqueue(new(id, source, stage, bytes, reason, DateTime.UtcNow, rtc?.Validated(stage == "rtc-fallback")));
             while (events.Count > 5000 || events.TryPeek(out var old) && old.At < DateTime.UtcNow.AddHours(-24)) events.Dequeue();
         }
     }

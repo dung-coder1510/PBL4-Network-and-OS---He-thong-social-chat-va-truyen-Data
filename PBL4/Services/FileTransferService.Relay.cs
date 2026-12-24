@@ -90,7 +90,7 @@ public sealed partial class FileTransferService
     }
 
     public async Task<(FileTransferDto Transfer, string? SenderKey)> SwitchRelayAsync(long id, int userId,
-        string sessionId, string? mode = null, int connections = 4)
+        string sessionId, string? mode = null, int connections = 4, FileRtcTrace? rtc = null)
     {
         if (!IsHttpsRelayEnabled)
             throw new FileRelayException(403, "HTTPS Relay hiện đang tạm tắt bởi quản trị viên.");
@@ -111,6 +111,13 @@ public sealed partial class FileTransferService
                 throw new FileRelayException(403, "Phiên truyền thuộc tab khác.");
             if (endpoints.Relay is not null)
             {
+                // Hai tab có thể cùng hết hạn trước khi nhận được FileChanged.
+                // Giữ trạng thái của đầu còn lại và không ghi đè lý do chuyển ban đầu.
+                var sender = userId == endpoints.SenderId;
+                if (rtc is not null && endpoints.FallbackBySender.HasValue && endpoints.FallbackBySender != sender &&
+                    endpoints.RtcReports.Add((sender, "rtc-peer")))
+                    monitoring.File(id.ToString(CultureInfo.InvariantCulture), sender ? "client-A" : "client-B",
+                        "rtc-peer", rtc: rtc with { Trigger = null });
                 var existingKey = userId == endpoints.SenderId && sessionId == endpoints.SenderSession
                     ? endpoints.Relay.SenderKey : null;
                 return (ToDto(transfer, endpoints.ReceiverId, endpoints), existingKey);
@@ -123,6 +130,10 @@ public sealed partial class FileTransferService
             await db.SaveChangesAsync();
             var multipart = mode == "multipart" && (transfer.Sha256 is not null || await SupportsDeferredHashAsync(db));
             endpoints.Relay = new RelaySession(endpoints.SenderSession, multipart, multipart ? connections : 1);
+            // Ghi một lần khi đã đổi đường truyền, trước khi gửi FileChanged cho hai đầu.
+            endpoints.FallbackBySender = userId == endpoints.SenderId;
+            monitoring.File(id.ToString(CultureInfo.InvariantCulture),
+                endpoints.FallbackBySender.Value ? "client-A" : "client-B", "rtc-fallback", rtc: rtc);
             if (transfer.Sha256 is not null)
                 endpoints.Relay.HashReady.TrySetResult(Convert.ToHexString(transfer.Sha256).ToLowerInvariant());
             var dto = await PublishAsync(transfer, endpoints);

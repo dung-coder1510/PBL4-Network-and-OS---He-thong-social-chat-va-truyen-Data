@@ -2073,6 +2073,22 @@ dialog.aw-drawer-backdrop[open] {
   min-width: 0;
 }
 
+.aw-rtc-trace {
+  width: 100%;
+  overflow-wrap: anywhere;
+  color: var(--text-2);
+  line-height: 1.5;
+}
+
+.aw-rtc-trace summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+
+.aw-rtc-trace p {
+  margin: 4px 0;
+}
+
 .aw-xfer-log-reason {
   color: var(--red);
   font-size: 12px;
